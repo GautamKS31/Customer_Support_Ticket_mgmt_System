@@ -7,7 +7,6 @@ import {
   Copy,
   Sparkles,
   Clock,
-  Plus,
   Flame,
   CheckCircle2,
   ArrowRight,
@@ -21,7 +20,6 @@ import {
   StatusBadge,
 } from '../components/common/Badge';
 import EmptyState from '../components/common/EmptyState';
-import CreateTicketModal from '../components/tickets/CreateTicketModal';
 import { formatRelativeTime } from '../utils/formatters';
 import { TICKET_PRIORITIES, TICKET_STATUS_LABELS } from '../utils/constants';
 
@@ -43,7 +41,6 @@ const TicketsPage = () => {
   });
   const [loading, setLoading] = useState(true);
   const [bulkTriaging, setBulkTriaging] = useState(false);
-  const [isCreateOpen, setIsCreateOpen] = useState(false);
 
   const [search, setSearch] = useState(searchParams.get('search') || '');
   const [priorityFilter, setPriorityFilter] = useState(
@@ -155,14 +152,6 @@ const TicketsPage = () => {
           >
             <Sparkles size={16} />
             {bulkTriaging ? 'Running AI Triage...' : 'AI Triage Open Queue'}
-          </button>
-          <button
-            type="button"
-            className="btn-banner-cta"
-            onClick={() => setIsCreateOpen(true)}
-          >
-            <Plus size={16} />
-            New Ticket
           </button>
         </div>
       </div>
@@ -400,18 +389,6 @@ const TicketsPage = () => {
           </div>
         )}
       </div>
-
-      <CreateTicketModal
-        isOpen={isCreateOpen}
-        onClose={() => setIsCreateOpen(false)}
-        onTicketCreated={(created) => {
-          fetchTickets();
-          if (created?._id) navigate(`/tickets/${created._id}`);
-        }}
-        onSelectExistingTicket={(existingId) =>
-          navigate(`/tickets/${existingId}`)
-        }
-      />
     </div>
   );
 };

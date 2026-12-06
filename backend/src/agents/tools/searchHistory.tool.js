@@ -1,10 +1,12 @@
 const { Ticket } = require('../../models/Ticket.model');
 const { rankSimilarTickets } = require('../../services/ticket.service');
 const { generateEmbedding, cosineSimilarity } = require('../../utils/embedding');
+const { isGeminiConfigured } = require('../../utils/geminiClient');
 
 /**
  * Agent 3 (RAG Tool): Vector + Lexical Ticket History Duplicate Agent
  * - Loads or generates vector embedding for the incoming ticket
+ * - Auto-upgrades older local-semantic-128d vectors when GEMINI_API_KEY is added
  * - Compares against customer's past MongoDB `tickets` using:
  *     55% Vector Cosine Similarity (semantic meaning)
  *   + 45% Jira TF-IDF + Bigram Fuzzy Subject Score (exact/typo matching)
@@ -12,10 +14,14 @@ const { generateEmbedding, cosineSimilarity } = require('../../utils/embedding')
 const searchTicketHistoryTool = async (ticket) => {
   const ticketText = `${ticket.subject} ${ticket.category} ${ticket.description}`;
 
-  // Ensure incoming ticket has a stored vector embedding in MongoDB
+  // Ensure incoming ticket has an up-to-date vector embedding in MongoDB
   let incomingVec = ticket.embedding;
   let embeddingProvider = ticket.embeddingProvider;
-  if (!Array.isArray(incomingVec) || incomingVec.length === 0) {
+  const needsUpgrade =
+    isGeminiConfigured() &&
+    (!embeddingProvider || embeddingProvider === 'local-semantic-128d');
+
+  if (!Array.isArray(incomingVec) || incomingVec.length === 0 || needsUpgrade) {
     const gen = await generateEmbedding(ticketText);
     incomingVec = gen.embedding;
     embeddingProvider = gen.provider;

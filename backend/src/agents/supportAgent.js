@@ -10,40 +10,21 @@ const { searchKnowledgeBaseTool } = require('./tools/searchKb.tool');
 const { createDraftReplyTool } = require('./tools/draftReply.tool');
 const { SYSTEM_PROMPT } = require('./prompts/systemPrompt');
 const { buildTriagePrompt } = require('./prompts/triagePrompt');
+const { callGeminiText } = require('../utils/geminiClient');
 const ApiError = require('../utils/ApiError');
 
 /**
- * Optional live LLM call via Gemini 2.0 Flash when GEMINI_API_KEY / AI_API_KEY is set.
- * Deterministic temperature (0.2) to keep responses grounded and predictable.
+ * Live Pretrained Gemini LLM call using GEMINI_API_KEY from backend/.env.
+ * Deterministic temperature (0.2) to keep drafted replies grounded and accurate.
  */
-const generateWithGeminiIfConfigured = async (promptText) => {
-  const apiKey = process.env.GEMINI_API_KEY || process.env.AI_API_KEY;
-  if (!apiKey || apiKey === 'your_ai_api_key_here') {
-    return null;
-  }
-
-  try {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(
-      apiKey
-    )}`;
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
-        contents: [{ role: 'user', parts: [{ text: promptText }] }],
-        generationConfig: { temperature: 0.2, maxOutputTokens: 450 },
-      }),
-    });
-
-    if (!response.ok) return null;
-    const json = await response.json();
-    const text = json?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-    return text || null;
-  } catch {
-    return null;
-  }
-};
+const generateWithGeminiIfConfigured = async (promptText) =>
+  callGeminiText({
+    systemPrompt: SYSTEM_PROMPT,
+    userPrompt: promptText,
+    temperature: 0.2,
+    maxOutputTokens: 450,
+    expectJson: false,
+  });
 
 const synthesizeGroundedDraft = ({
   ticket,
@@ -213,10 +194,10 @@ const runSupportAgentOnTicket = async (ticketId, actorUser) => {
     kbResult,
     urgencyAdvice: context.classification,
   });
-  const llmDraft = await generateWithGeminiIfConfigured(promptText);
-  const provider = llmDraft ? 'Gemini 2.0 Flash' : 'Deterministic RAG Agent';
+  const llmResult = await generateWithGeminiIfConfigured(promptText);
+  const provider = llmResult ? llmResult.model : 'Deterministic RAG Agent';
   const draftBody =
-    llmDraft ||
+    llmResult?.text ||
     synthesizeGroundedDraft({
       ticket,
       classification: context.classification,

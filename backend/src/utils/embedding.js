@@ -139,44 +139,51 @@ const computeDeterministicEmbedding = (text = '') => {
   return normalizeVector(vec);
 };
 
+const { getGeminiApiKey } = require('./geminiClient');
+
 const fetchGeminiEmbedding = async (text) => {
-  const apiKey = process.env.GEMINI_API_KEY || process.env.AI_API_KEY;
-  if (!apiKey || apiKey === 'your_ai_api_key_here') {
-    return null;
-  }
+  const apiKey = getGeminiApiKey();
+  if (!apiKey) return null;
 
-  try {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/text-embedding-004:embedContent?key=${encodeURIComponent(
-      apiKey
-    )}`;
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: 'models/text-embedding-004',
-        content: { parts: [{ text: String(text || '').slice(0, 2000) }] },
-      }),
-    });
+  const embedModels = ['gemini-embedding-001', 'text-embedding-004'];
 
-    if (!response.ok) return null;
-    const data = await response.json();
-    const values = data?.embedding?.values;
-    if (Array.isArray(values) && values.length > 0) {
-      return normalizeVector(values);
+  for (const model of embedModels) {
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:embedContent?key=${encodeURIComponent(
+        apiKey
+      )}`;
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: `models/${model}`,
+          content: { parts: [{ text: String(text || '').slice(0, 2000) }] },
+        }),
+      });
+
+      if (response.status === 404) continue;
+      if (!response.ok) return null;
+
+      const data = await response.json();
+      const values = data?.embedding?.values;
+      if (Array.isArray(values) && values.length > 0) {
+        return {
+          embedding: normalizeVector(values),
+          provider: model,
+        };
+      }
+    } catch {
+      return null;
     }
-    return null;
-  } catch {
-    return null;
   }
+
+  return null;
 };
 
 const generateEmbedding = async (text = '') => {
-  const geminiVec = await fetchGeminiEmbedding(text);
-  if (geminiVec) {
-    return {
-      embedding: geminiVec,
-      provider: 'gemini-text-embedding-004',
-    };
+  const geminiResult = await fetchGeminiEmbedding(text);
+  if (geminiResult) {
+    return geminiResult;
   }
 
   return {

@@ -632,6 +632,8 @@ const getTicketById = async (ticketId, user) => {
       'duplicateOf',
       'ticketNumber subject status priority priorityLevel createdAt'
     )
+    .populate('parentTicket', 'ticketNumber subject status priority priorityLevel')
+    .populate('subTickets', 'ticketNumber subject category status priority priorityLevel')
     .populate('assignedTo', 'fullName username email role')
     .lean();
 
@@ -938,6 +940,135 @@ const dismissDuplicateFlag = async (ticketId, user) => {
   return enrichTicketMetrics(ticket.toObject());
 };
 
+/**
+ * Jira-Style Ticket Splitting (Executes Agent 1's Multi-Issue Split Recommendation):
+ * Spawns linked child tickets in MongoDB for each bundled issue domain.
+ */
+const splitMultiIssueTicket = async (ticketId, user) => {
+  assertDbReady();
+
+  if (!mongoose.Types.ObjectId.isValid(ticketId)) {
+    throw new ApiError(400, 'Invalid ticket ID format.');
+  }
+
+  const parent = await Ticket.findById(ticketId);
+  if (!parent) {
+    throw new ApiError(404, 'Ticket not found.');
+  }
+
+  if (parent.subTickets && parent.subTickets.length > 0) {
+    throw new ApiError(400, 'This ticket has already been split into sub-tickets.');
+  }
+
+  const context = await AgentContext.findOne({ ticket: parent._id }).lean();
+  const detectedIssues = context?.splitAnalysis?.detectedIssues || [];
+
+  if (detectedIssues.length < 2) {
+    throw new ApiError(
+      400,
+      'No multi-issue bundle detected on this ticket. Run AI Support Agents first.'
+    );
+  }
+
+  const createdSubTickets = [];
+
+  for (const issue of detectedIssues) {
+    const subNumber = await generateTicketNumber();
+    const subPriority = (issue.urgencyHint || '').toLowerCase().includes('urgent')
+      ? 'urgent'
+      : (issue.urgencyHint || '').toLowerCase().includes('high')
+        ? 'high'
+        : parent.priority;
+    const subLevel = PRIORITY_LEVEL_MAP[subPriority] || 3;
+    const subSubject = `[${issue.category}] ${parent.subject}`.slice(0, 160);
+    const subDescription = `Split from parent ticket ${parent.ticketNumber} (${issue.topic}).\n\nOriginal Customer Report:\n${parent.description}`;
+
+    const { embedding, provider: embeddingProvider } = await generateEmbedding(
+      `${subSubject} ${issue.category} ${subDescription}`
+    );
+
+    const child = await Ticket.create({
+      ticketNumber: subNumber,
+      subject: subSubject,
+      description: subDescription,
+      category: issue.category,
+      channel: parent.channel,
+      priority: subPriority,
+      priorityLevel: subLevel,
+      status: 'open',
+      customer: parent.customer,
+      customerName: parent.customerName,
+      customerEmail: parent.customerEmail,
+      parentTicket: parent._id,
+      slaDueAt: calculateSlaDueDate(subPriority),
+      embedding,
+      embeddingProvider,
+    });
+
+    await Message.create({
+      ticket: child._id,
+      sender: parent.customer,
+      senderName: parent.customerName,
+      senderRole: 'customer',
+      body: subDescription,
+      isInternalNote: false,
+      isAiDraft: false,
+      approvalStatus: 'none',
+    });
+
+    await logActivity({
+      ticketId: child._id,
+      actor: user.id,
+      actorName: user.fullName || user.username,
+      actorRole: user.role,
+      action: 'TICKET_SPLIT_CREATED',
+      details: `Created linked sub-ticket for "${issue.category}" from parent ${parent.ticketNumber}.`,
+    });
+
+    createdSubTickets.push(child);
+  }
+
+  parent.subTickets = createdSubTickets.map((c) => c._id);
+  if (parent.status === 'open') {
+    parent.status = 'in_progress';
+  }
+  await parent.save();
+
+  const summaryList = createdSubTickets
+    .map((c) => `${c.ticketNumber} (${c.category})`)
+    .join(', ');
+
+  await Message.create({
+    ticket: parent._id,
+    sender: mongoose.Types.ObjectId.isValid(user.id) ? user.id : null,
+    senderName: user.fullName || user.username,
+    senderRole: user.role,
+    body: `[Multi-Issue Split Executed] Created linked sub-tickets for separate team queues: ${summaryList}.`,
+    isInternalNote: true,
+    isAiDraft: false,
+    approvalStatus: 'none',
+  });
+
+  await logActivity({
+    ticketId: parent._id,
+    actor: user.id,
+    actorName: user.fullName || user.username,
+    actorRole: user.role,
+    action: 'TICKET_SPLIT_EXECUTED',
+    details: `Split bundled ticket into linked sub-tickets: ${summaryList}.`,
+  });
+
+  const populatedParent = await Ticket.findById(parent._id)
+    .select('-embedding')
+    .populate('subTickets', 'ticketNumber subject category status priority priorityLevel')
+    .lean();
+
+  return {
+    parentTicket: enrichTicketMetrics(populatedParent),
+    subTickets: createdSubTickets.map((c) => enrichTicketMetrics(c.toObject())),
+  };
+};
+
 module.exports = {
   createTicket,
   getTickets,
@@ -947,6 +1078,7 @@ module.exports = {
   findSimilarBeforeCreate,
   mergeDuplicateTicket,
   dismissDuplicateFlag,
+  splitMultiIssueTicket,
   rankSimilarTickets,
   enrichTicketMetrics,
   evaluateUrgencySignals,

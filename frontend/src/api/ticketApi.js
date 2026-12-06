@@ -23,3 +23,6 @@ export const mergeDuplicateApi = (ticketId, payload = {}) =>
 
 export const dismissDuplicateApi = (ticketId) =>
   axiosClient.post(`/tickets/${ticketId}/dismiss-duplicate`);
+
+export const splitTicketApi = (ticketId) =>
+  axiosClient.post(`/tickets/${ticketId}/split`);

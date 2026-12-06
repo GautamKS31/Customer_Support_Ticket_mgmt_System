@@ -52,7 +52,14 @@ const AppRoutes = () => (
         }
       />
       <Route path="/knowledge-base" element={<KnowledgeBasePage />} />
-      <Route path="/portal" element={<CustomerPortalPage />} />
+      <Route
+        path="/portal"
+        element={
+          <ProtectedRoute allowedRoles={[USER_ROLES.CUSTOMER]}>
+            <CustomerPortalPage />
+          </ProtectedRoute>
+        }
+      />
     </Route>
 
     <Route path="/" element={<Navigate to="/login" replace />} />

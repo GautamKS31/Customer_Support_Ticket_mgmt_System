@@ -1,6 +1,7 @@
 const asyncHandler = require('../utils/asyncHandler');
 const ApiResponse = require('../utils/ApiResponse');
 const ticketService = require('../services/ticket.service');
+const supportAgent = require('../agents/supportAgent');
 
 const findSimilar = asyncHandler(async (req, res) => {
   const result = await ticketService.findSimilarBeforeCreate(req.query, req.user);
@@ -10,7 +11,20 @@ const findSimilar = asyncHandler(async (req, res) => {
 });
 
 const createTicket = asyncHandler(async (req, res) => {
-  const ticket = await ticketService.createTicket(req.body, req.user);
+  let ticket = await ticketService.createTicket(req.body, req.user);
+
+  // Auto-Trigger the 5-Agent Deterministic Pipeline immediately on ticket intake!
+  // Customer still never sees the unapproved AI draft (locked behind Human Approval Gate).
+  try {
+    await supportAgent.runSupportAgentOnTicket(ticket._id, req.user);
+    const refreshed = await ticketService.getTicketById(ticket._id, req.user);
+    if (refreshed?.ticket) {
+      ticket = refreshed.ticket;
+    }
+  } catch (aiErr) {
+    console.warn('Auto-triage skipped on ticket creation:', aiErr.message);
+  }
+
   res
     .status(201)
     .json(
@@ -18,10 +32,10 @@ const createTicket = asyncHandler(async (req, res) => {
         201,
         { ticket },
         ticket.isPossibleDuplicate
-          ? `Ticket ${ticket.ticketNumber} created (flagged ${ticket.duplicateScore}% duplicate of ${ticket.duplicateOf?.ticketNumber})`
+          ? `Ticket ${ticket.ticketNumber} created & AI-triaged (flagged ${ticket.duplicateScore}% duplicate of ${ticket.duplicateOf?.ticketNumber})`
           : ticket.autoEscalated
-            ? `Ticket ${ticket.ticketNumber} created & auto-escalated to Priority ${ticket.priorityLevel}`
-            : `Ticket ${ticket.ticketNumber} created successfully`
+            ? `Ticket ${ticket.ticketNumber} created, AI-triaged & auto-escalated to Priority ${ticket.priorityLevel}`
+            : `Ticket ${ticket.ticketNumber} created & automatically triaged by AI`
       )
     );
 });
@@ -89,6 +103,24 @@ const dismissDuplicate = asyncHandler(async (req, res) => {
     .json(new ApiResponse(200, { ticket }, 'Duplicate flag dismissed'));
 });
 
+const splitTicket = asyncHandler(async (req, res) => {
+  const result = await ticketService.splitMultiIssueTicket(
+    req.params.id,
+    req.user
+  );
+  res
+    .status(201)
+    .json(
+      new ApiResponse(
+        201,
+        result,
+        `Split into ${result.subTickets.length} linked sub-tickets: ${result.subTickets
+          .map((t) => t.ticketNumber)
+          .join(', ')}`
+      )
+    );
+});
+
 module.exports = {
   findSimilar,
   createTicket,
@@ -98,4 +130,5 @@ module.exports = {
   updateTicket,
   mergeDuplicate,
   dismissDuplicate,
+  splitTicket,
 };

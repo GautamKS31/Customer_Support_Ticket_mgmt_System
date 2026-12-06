@@ -36,7 +36,7 @@ const Sidebar = () => {
       label: 'Customer Portal',
       to: '/portal',
       icon: Headphones,
-      roles: [USER_ROLES.MANAGER, USER_ROLES.SUPPORT_AGENT, USER_ROLES.CUSTOMER],
+      roles: [USER_ROLES.CUSTOMER],
     },
   ];
 

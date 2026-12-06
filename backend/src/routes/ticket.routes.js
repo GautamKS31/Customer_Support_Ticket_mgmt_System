@@ -7,11 +7,11 @@ const router = express.Router();
 
 router.use(protect);
 
-// Jira Stage 1: Real-time pre-submission duplicate & help-article deflection
-router.get('/similar', ticketController.findSimilar);
+// Jira Stage 1: Real-time pre-submission duplicate & help-article deflection (Customers only)
+router.get('/similar', authorizeRoles('customer'), ticketController.findSimilar);
 
 // Core ticket routes
-router.post('/', ticketController.createTicket);
+router.post('/', authorizeRoles('customer'), ticketController.createTicket);
 router.get('/', ticketController.listTickets);
 router.get('/:id', ticketController.getTicketDetail);
 router.post('/:id/messages', ticketController.addReply);
@@ -31,6 +31,11 @@ router.post(
   '/:id/dismiss-duplicate',
   authorizeRoles('support_agent', 'manager'),
   ticketController.dismissDuplicate
+);
+router.post(
+  '/:id/split',
+  authorizeRoles('support_agent', 'manager'),
+  ticketController.splitTicket
 );
 
 module.exports = router;

@@ -43,6 +43,7 @@ const AiDraftApprovalBox = ({
   onRunTriage,
   onApprove,
   onReject,
+  onSplitTicket,
 }) => {
   const [draftText, setDraftText] = useState(pendingDraft?.body || '');
 
@@ -163,11 +164,47 @@ const AiDraftApprovalBox = ({
 
               {splitAnalysis?.isMultiIssue && (
                 <div className="ai-split-alert">
-                  <GitBranch size={13} />
-                  <span>
-                    <strong>Multi-Issue Split Detected:</strong>{' '}
-                    {splitAnalysis.recommendation}
-                  </span>
+                  <GitBranch size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
+                  <div style={{ flex: 1 }}>
+                    {ticket?.subTickets?.length > 0 ? (
+                      <>
+                        <div>
+                          <strong>Split Completed — Linked Sub-Tickets Created:</strong>
+                        </div>
+                        <div className="split-chips-row">
+                          {ticket.subTickets.map((sub) => (
+                            <Link
+                              key={sub._id}
+                              to={`/tickets/${sub._id}`}
+                              className="split-chip"
+                            >
+                              {sub.ticketNumber} · {sub.category}
+                            </Link>
+                          ))}
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div>
+                          <strong>Multi-Issue Split Detected:</strong>{' '}
+                          {splitAnalysis.recommendation}
+                        </div>
+                        {onSplitTicket && (
+                          <button
+                            type="button"
+                            className="btn-split-now"
+                            onClick={onSplitTicket}
+                            disabled={busy}
+                          >
+                            <GitBranch size={12} />
+                            {busy
+                              ? 'Splitting...'
+                              : `Split into ${splitAnalysis.detectedIssues?.length || 2} Linked Sub-Tickets`}
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
                 </div>
               )}
             </div>

@@ -1,6 +1,7 @@
 const { KnowledgeArticle } = require('../models/KnowledgeArticle.model');
 const { isDbConnected } = require('../config/db');
 const { generateEmbedding, cosineSimilarity } = require('../utils/embedding');
+const { isGeminiConfigured } = require('../utils/geminiClient');
 const ApiError = require('../utils/ApiError');
 
 const DEFAULT_KB_ARTICLES = [
@@ -149,10 +150,21 @@ const seedDefaultKnowledgeArticles = async () => {
       return;
     }
 
-    // Backfill vector embeddings for any existing KB articles that were seeded earlier
-    const missingEmbeddings = await KnowledgeArticle.find({
-      $or: [{ embedding: { $exists: false } }, { embedding: { $size: 0 } }],
-    });
+    // Backfill or upgrade vector embeddings when Gemini API key is configured
+    const needsEmbedFilter = isGeminiConfigured()
+      ? {
+          $or: [
+            { embedding: { $exists: false } },
+            { embedding: { $size: 0 } },
+            { embeddingProvider: 'local-semantic-128d' },
+            { embeddingProvider: '' },
+          ],
+        }
+      : {
+          $or: [{ embedding: { $exists: false } }, { embedding: { $size: 0 } }],
+        };
+
+    const missingEmbeddings = await KnowledgeArticle.find(needsEmbedFilter);
 
     for (const art of missingEmbeddings) {
       const { embedding, provider } = await generateEmbedding(
@@ -165,7 +177,7 @@ const seedDefaultKnowledgeArticles = async () => {
 
     if (missingEmbeddings.length > 0) {
       console.log(
-        `Backfilled RAG vector embeddings for ${missingEmbeddings.length} Knowledge Base articles`
+        `Embedded ${missingEmbeddings.length} Knowledge Base articles using ${missingEmbeddings[0].embeddingProvider}`
       );
     }
   } catch (error) {

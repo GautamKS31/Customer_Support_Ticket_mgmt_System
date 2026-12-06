@@ -16,6 +16,7 @@ import {
   dismissDuplicateApi,
   getTicketByIdApi,
   mergeDuplicateApi,
+  splitTicketApi,
   updateTicketApi,
 } from '../api/ticketApi';
 import {
@@ -142,6 +143,19 @@ const TicketDetailPage = () => {
     }
   };
 
+  const handleSplitTicket = async () => {
+    setBusyAction(true);
+    try {
+      const res = await splitTicketApi(id);
+      showToast(res.message, 'success');
+      await fetchDetail();
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
   const handleSendReply = async (e) => {
     e.preventDefault();
     if (!replyText.trim()) return;
@@ -246,6 +260,20 @@ const TicketDetailPage = () => {
             {ticket.escalationReason && (
               <div className="escalation-note">{ticket.escalationReason}</div>
             )}
+
+            {ticket.parentTicket && (
+              <div className="parent-link-bar">
+                Split sub-ticket of parent{' '}
+                <Link
+                  to={`/tickets/${ticket.parentTicket._id}`}
+                  className="ticket-num"
+                  style={{ textDecoration: 'underline' }}
+                >
+                  {ticket.parentTicket.ticketNumber}
+                </Link>{' '}
+                (&ldquo;{ticket.parentTicket.subject}&rdquo;)
+              </div>
+            )}
           </div>
 
           {/* Jira Stage 3 Duplicate Banner with Merge/Dismiss */}
@@ -266,6 +294,7 @@ const TicketDetailPage = () => {
             onRunTriage={handleRunAiTriage}
             onApprove={handleApproveDraft}
             onReject={handleRejectDraft}
+            onSplitTicket={handleSplitTicket}
           />
 
           {/* Conversation Thread & Reply Composer */}

@@ -145,6 +145,18 @@ const ticketSchema = new mongoose.Schema(
       type: String,
       default: '',
     },
+    // Jira-style Parent / Child Ticket Splitting links
+    parentTicket: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Ticket',
+      default: null,
+    },
+    subTickets: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Ticket',
+      },
+    ],
     aiSummary: {
       type: String,
       default: '',

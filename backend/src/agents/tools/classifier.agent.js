@@ -1,13 +1,15 @@
-const { PRIORITY_LEVEL_MAP } = require('../../models/Ticket.model');
+const {
+  PRIORITY_LEVEL_MAP,
+  TICKET_PRIORITIES,
+} = require('../../models/Ticket.model');
 const { evaluateUrgencySignals } = require('../../services/ticket.service');
+const { callGeminiJson } = require('../../utils/geminiClient');
 
 /**
- * Agent 2: Classifier, Sentiment & Deterministic Routing Agent
- * Uses Global Context (ticketSummary + splitAnalysis) to deterministically assign:
- * - Intent
- * - Sentiment (Calm / Frustrated / Escalation Risk)
- * - Category & Routing Queue
- * - Priority Level (1..4) & Auto-Escalation flag
+ * Agent 2: Classifier, Sentiment & Deterministic Priority Router Agent
+ * - Uses pretrained Gemini LLM (strict JSON, temperature 0.1) when GEMINI_API_KEY is configured
+ * - Enforces one-way priority safety floor so urgent issues are never missed
+ * - Falls back cleanly to deterministic rules when offline
  */
 
 const QUEUE_BY_CATEGORY = {
@@ -19,14 +21,15 @@ const QUEUE_BY_CATEGORY = {
   'Feature Request': 'Product Feedback Queue',
 };
 
-const runClassifierAgent = async (ticket, globalContext) => {
+const VALID_SENTIMENTS = ['Calm', 'Frustrated', 'Escalation Risk'];
+
+const runDeterministicClassifier = (ticket, globalContext) => {
   const text = `${ticket.subject || ''} ${ticket.description || ''}`.toLowerCase();
   const urgencySignal = evaluateUrgencySignals(
     ticket.subject,
     ticket.description
   );
 
-  // Determine Intent
   let intent = 'General Support Inquiry';
   if (/(login|sign in|signin|401|otp|password|locked)/.test(text)) {
     intent = 'Authentication & Access Restoration';
@@ -40,7 +43,6 @@ const runClassifierAgent = async (ticket, globalContext) => {
     intent = 'Ticket Status Follow-Up';
   }
 
-  // Determine Sentiment
   let sentiment = 'Calm';
   if (
     /(angry|unacceptable|furious|worst|cancel|immediately|locked out|charged twice)/.test(
@@ -60,7 +62,6 @@ const runClassifierAgent = async (ticket, globalContext) => {
     'Login & Access';
 
   const routingQueue = QUEUE_BY_CATEGORY[category] || 'General Support Desk';
-
   const currentLevel =
     PRIORITY_LEVEL_MAP[ticket.priority] || ticket.priorityLevel || 3;
   let recommendedPriority = ticket.priority || 'medium';
@@ -80,21 +81,91 @@ const runClassifierAgent = async (ticket, globalContext) => {
     reason = 'Escalated to Priority 1 due to high customer escalation risk.';
   }
 
-  const classification = {
-    intent,
-    sentiment,
-    category,
-    routingQueue,
-    recommendedPriority,
-    recommendedLevel,
-    needsAutoEscalation,
-    reason,
-  };
-
   return {
-    classification,
-    traceSummary: `Intent: "${intent}" | Sentiment: ${sentiment} | Routed to: ${routingQueue} | Priority: ${recommendedLevel} (${recommendedPriority.toUpperCase()}).`,
+    classification: {
+      intent,
+      sentiment,
+      category,
+      routingQueue,
+      recommendedPriority,
+      recommendedLevel,
+      needsAutoEscalation,
+      reason,
+    },
+    traceSummary: `[Rule Fallback] Intent: "${intent}" | Sentiment: ${sentiment} | Queue: ${routingQueue} | Priority: ${recommendedLevel} (${recommendedPriority.toUpperCase()}).`,
   };
+};
+
+const runClassifierAgent = async (ticket, globalContext) => {
+  const currentLevel =
+    PRIORITY_LEVEL_MAP[ticket.priority] || ticket.priorityLevel || 3;
+
+  const llmResult = await callGeminiJson({
+    systemPrompt: `You are Agent 2 (Classifier, Sentiment & Priority Router) in a deterministic Customer Support pipeline.
+Analyze the ticket's true business urgency and sentiment (do NOT rely only on exact keywords).
+Priority scale:
+- urgent (level 1): Account lockout, login failure, payment double-charge, outage, security issue, team blocked
+- high (level 2): Major feature broken, recurring failure, submission/upload blocker
+- medium (level 3): Standard issue with workaround
+- low (level 4): General question, profile tweak, feature request
+
+Return ONLY valid JSON matching this exact schema:
+{
+  "intent": "concise 3-5 word intent",
+  "sentiment": "Calm | Frustrated | Escalation Risk",
+  "category": "best matching category",
+  "routingQueue": "Identity & Access Team | Billing & Finance Ops | Engineering Reliability | Platform Intake Engineering | Customer Success Desk | Product Feedback Queue | General Support Desk",
+  "recommendedPriority": "urgent | high | medium | low",
+  "reason": "1 concise sentence explaining why this priority and queue were chosen"
+}`,
+    userPrompt: `Subject: ${ticket.subject}
+Description: ${ticket.description}
+Customer Selected Priority: ${ticket.priority} (level ${currentLevel})
+Customer Selected Category: ${ticket.category}
+Agent 1 Summary: ${globalContext.ticketSummary?.oneLineSummary || ''}`,
+    temperature: 0.1,
+    maxOutputTokens: 350,
+  });
+
+  if (llmResult?.data?.recommendedPriority) {
+    const d = llmResult.data;
+    const rawPri = String(d.recommendedPriority).toLowerCase().trim();
+    const recommendedPriority = TICKET_PRIORITIES.includes(rawPri)
+      ? rawPri
+      : ticket.priority || 'medium';
+    const recommendedLevel = PRIORITY_LEVEL_MAP[recommendedPriority] || 3;
+    const sentiment = VALID_SENTIMENTS.includes(d.sentiment)
+      ? d.sentiment
+      : 'Calm';
+    const category = String(d.category || ticket.category || 'Login & Access').trim();
+    const routingQueue =
+      String(d.routingQueue || QUEUE_BY_CATEGORY[category] || 'General Support Desk').trim();
+
+    // One-way escalation check (LLM can escalate upward, never silently downgrade a customer's Urgent ticket)
+    const needsAutoEscalation = recommendedLevel < currentLevel;
+    const finalPriority = needsAutoEscalation
+      ? recommendedPriority
+      : ticket.priority || recommendedPriority;
+    const finalLevel = PRIORITY_LEVEL_MAP[finalPriority] || currentLevel;
+
+    const classification = {
+      intent: String(d.intent || 'General Support Inquiry'),
+      sentiment,
+      category,
+      routingQueue,
+      recommendedPriority: finalPriority,
+      recommendedLevel: finalLevel,
+      needsAutoEscalation,
+      reason: `[${llmResult.model}] ${String(d.reason || 'Classified via pretrained Gemini model.')}`,
+    };
+
+    return {
+      classification,
+      traceSummary: `[${llmResult.model}] Intent: "${classification.intent}" | Sentiment: ${sentiment} | Queue: ${routingQueue} | Priority: ${finalLevel} (${finalPriority.toUpperCase()}).`,
+    };
+  }
+
+  return runDeterministicClassifier(ticket, globalContext);
 };
 
 module.exports = { runClassifierAgent };

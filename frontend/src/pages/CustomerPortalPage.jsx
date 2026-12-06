@@ -10,6 +10,7 @@ import {
   Activity,
   Ticket as TicketIcon,
   Copy,
+  CheckCircle2,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -140,6 +141,29 @@ const CustomerPortalPage = () => {
   const activeTicket = ticketDetail?.ticket;
   const activeMessages = ticketDetail?.messages || [];
   const activeActivities = ticketDetail?.activities || [];
+
+  const getCustomerProgressStep = (ticket, messages) => {
+    if (!ticket) return 1;
+    if (ticket.status === 'resolved' || ticket.status === 'closed') return 5;
+    const hasStaffReply = messages.some((m) => m.senderRole !== 'customer');
+    if (ticket.status === 'waiting_customer' || hasStaffReply) return 4;
+    if (ticket.status === 'pending_approval' || ticket.status === 'in_progress') return 3;
+    if (ticket.aiTriage?.ranAt) return 2;
+    return 1;
+  };
+
+  const progressSteps = [
+    { step: 1, label: 'Received' },
+    { step: 2, label: 'AI Triaged' },
+    { step: 3, label: 'Agent Reviewing' },
+    { step: 4, label: 'Reply Sent' },
+    { step: 5, label: 'Resolved' },
+  ];
+
+  const currentProgressStep = getCustomerProgressStep(
+    activeTicket,
+    activeMessages
+  );
 
   return (
     <div className="portal-page">
@@ -356,6 +380,27 @@ const CustomerPortalPage = () => {
                     <strong>SLA Target:</strong>{' '}
                     {formatDateTime(activeTicket.slaDueAt)}
                   </span>
+                </div>
+
+                {/* Live Visual Status Progress Tracker */}
+                <div className="customer-tracker" aria-label="Ticket status progress">
+                  {progressSteps.map((s) => {
+                    const done = s.step <= currentProgressStep;
+                    const active = s.step === currentProgressStep;
+                    return (
+                      <div
+                        key={s.step}
+                        className={`tracker-step ${done ? 'done' : ''} ${
+                          active ? 'current' : ''
+                        }`}
+                      >
+                        <div className="tracker-circle">
+                          {done ? <CheckCircle2 size={13} /> : s.step}
+                        </div>
+                        <span className="tracker-label">{s.label}</span>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
