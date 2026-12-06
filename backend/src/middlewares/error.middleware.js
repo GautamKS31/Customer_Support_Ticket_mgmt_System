@@ -34,6 +34,7 @@ const errorMiddleware = (err, req, res, next) => {
   res.status(statusCode).json({
     success: false,
     statusCode,
+    code: err.code || undefined,
     message,
     errors,
   });

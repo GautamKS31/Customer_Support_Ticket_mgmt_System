@@ -2504,3 +2504,37 @@ a {
   font-size: 0.82rem;
   color: var(--color-text-secondary);
 }
+
+/* JWT Live Session Pill in Topbar (visible on all protected pages) */
+.jwt-session-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px 4px 10px;
+  border-radius: 999px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #065f46;
+  font-size: 0.76rem;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.jwt-refresh-btn {
+  border: none;
+  background: #ffffff;
+  color: #059669;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  border: 1px solid #a7f3d0;
+  transition: background-color 0.15s ease;
+}
+
+.jwt-refresh-btn:hover:not(:disabled) {
+  background: #d1fae5;
+}

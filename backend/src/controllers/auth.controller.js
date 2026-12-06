@@ -16,14 +16,34 @@ const login = asyncHandler(async (req, res) => {
     .json(new ApiResponse(200, result, 'Signed in successfully'));
 });
 
-const getMe = asyncHandler(async (req, res) => {
+const refresh = asyncHandler(async (req, res) => {
+  const result = await authService.refreshSession(req.body?.refreshToken);
   res
     .status(200)
-    .json(new ApiResponse(200, { user: req.user }, 'Current user retrieved'));
+    .json(new ApiResponse(200, result, 'Session token refreshed successfully'));
+});
+
+const logout = asyncHandler(async (req, res) => {
+  await authService.logoutUser(req.user?.id);
+  res
+    .status(200)
+    .json(new ApiResponse(200, null, 'Signed out and refresh token revoked'));
+});
+
+const getMe = asyncHandler(async (req, res) => {
+  res.status(200).json(
+    new ApiResponse(
+      200,
+      { user: req.user, accessTokenExpiresAt: req.tokenExp },
+      'Current user retrieved'
+    )
+  );
 });
 
 module.exports = {
   register,
   login,
+  refresh,
+  logout,
   getMe,
 };

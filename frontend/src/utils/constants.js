@@ -2,6 +2,9 @@ export const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api/v1';
 
 export const TOKEN_STORAGE_KEY = 'support_desk_token';
+export const REFRESH_TOKEN_STORAGE_KEY = 'support_desk_refresh_token';
+export const TOKEN_EXPIRY_STORAGE_KEY = 'support_desk_token_exp';
+export const REFRESH_EXPIRY_STORAGE_KEY = 'support_desk_refresh_exp';
 export const USER_STORAGE_KEY = 'support_desk_user';
 
 export const USER_ROLES = {

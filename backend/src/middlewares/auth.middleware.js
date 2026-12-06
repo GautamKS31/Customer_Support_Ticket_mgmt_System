@@ -12,7 +12,24 @@ const protect = asyncHandler(async (req, res, next) => {
   }
 
   const token = authHeader.split(' ')[1];
-  const decoded = jwt.verify(token, env.jwtSecret);
+  let decoded;
+  try {
+    decoded = jwt.verify(token, env.jwtSecret);
+  } catch (err) {
+    if (err.name === 'TokenExpiredError') {
+      const expiredErr = new ApiError(
+        401,
+        'Access token expired. Refreshing session...'
+      );
+      expiredErr.code = 'TOKEN_EXPIRED';
+      throw expiredErr;
+    }
+    throw new ApiError(401, 'Invalid authentication token.');
+  }
+
+  if (decoded.tokenType && decoded.tokenType !== 'access') {
+    throw new ApiError(401, 'Invalid token type. Access token required.');
+  }
 
   const user = await authService.getUserById(decoded.id);
   if (!user) {
@@ -20,6 +37,7 @@ const protect = asyncHandler(async (req, res, next) => {
   }
 
   req.user = user;
+  req.tokenExp = decoded.exp ? new Date(decoded.exp * 1000).toISOString() : null;
   next();
 });
 
