@@ -121,6 +121,21 @@ const splitTicket = asyncHandler(async (req, res) => {
     );
 });
 
+const mergeSpamDuplicates = asyncHandler(async (req, res) => {
+  const result = await ticketService.mergeAllSpamDuplicates(req.user);
+  res
+    .status(200)
+    .json(
+      new ApiResponse(
+        200,
+        result,
+        result.totalMerged > 0
+          ? `Merged ${result.totalMerged} duplicate spam ticket(s) into ${result.groupsConsolidated} single ticket(s) (same name & email verified).`
+          : 'No active duplicate spam tickets found to merge.'
+      )
+    );
+});
+
 module.exports = {
   findSimilar,
   createTicket,
@@ -129,6 +144,7 @@ module.exports = {
   addReply,
   updateTicket,
   mergeDuplicate,
+  mergeSpamDuplicates,
   dismissDuplicate,
   splitTicket,
 };

@@ -34,6 +34,7 @@ const CreateTicketModal = ({
   const [form, setForm] = useState(INITIAL_FORM);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [blockedExistingTicket, setBlockedExistingTicket] = useState(null);
 
   // Jira Stage 1 Live Deflection State
   const [checkingSimilar, setCheckingSimilar] = useState(false);
@@ -89,6 +90,7 @@ const CreateTicketModal = ({
 
   const handleClose = () => {
     setError('');
+    setBlockedExistingTicket(null);
     setForm(INITIAL_FORM);
     setDeflection({
       similarTickets: [],
@@ -133,6 +135,7 @@ const CreateTicketModal = ({
     }
 
     setSubmitting(true);
+    setBlockedExistingTicket(null);
     try {
       const res = await createTicketApi({
         subject: form.subject.trim(),
@@ -153,6 +156,9 @@ const CreateTicketModal = ({
       onClose();
     } catch (err) {
       setError(err.message);
+      if (err.code === 'DUPLICATE_TICKET_BLOCKED' && err.data?.existingTicket) {
+        setBlockedExistingTicket(err.data.existingTicket);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -186,7 +192,26 @@ const CreateTicketModal = ({
         </button>
       </div>
 
-      {error && <div className="form-error">{error}</div>}
+      {error && (
+        <div className="form-error">
+          <div>{error}</div>
+          {blockedExistingTicket && onSelectExistingTicket && (
+            <button
+              type="button"
+              className="btn-merge-duplicate"
+              style={{ marginTop: '10px' }}
+              onClick={() => {
+                onSelectExistingTicket(blockedExistingTicket._id);
+                handleClose();
+              }}
+            >
+              Open Already Raised {blockedExistingTicket.ticketNumber} &amp; Add
+              Update
+              <ArrowRight size={13} />
+            </button>
+          )}
+        </div>
+      )}
 
       <form onSubmit={handleSubmit}>
         <div className="form-group">

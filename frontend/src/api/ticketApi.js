@@ -21,6 +21,9 @@ export const updateTicketApi = (ticketId, payload) =>
 export const mergeDuplicateApi = (ticketId, payload = {}) =>
   axiosClient.post(`/tickets/${ticketId}/merge-duplicate`, payload);
 
+export const mergeSpamDuplicatesApi = () =>
+  axiosClient.post('/tickets/merge-spam-duplicates');
+
 export const dismissDuplicateApi = (ticketId) =>
   axiosClient.post(`/tickets/${ticketId}/dismiss-duplicate`);
 

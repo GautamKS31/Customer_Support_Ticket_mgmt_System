@@ -136,7 +136,11 @@ axiosClient.interceptors.response.use(
       error.response?.data?.message ||
       error.message ||
       'Unable to reach server. Please check if the backend is running.';
-    return Promise.reject(new Error(message));
+    const wrappedErr = new Error(message);
+    wrappedErr.statusCode = error.response?.status;
+    wrappedErr.code = error.response?.data?.code;
+    wrappedErr.data = error.response?.data?.data;
+    return Promise.reject(wrappedErr);
   }
 );
 

@@ -408,7 +408,6 @@ const createTicket = async (payload, user) => {
     escalationReason = `Auto-escalated to Priority ${priorityLevel} (${priority.toUpperCase()}): ${urgencySignal.reason}`;
   }
 
-  // Jira Stage 2: Post-submission TF-IDF + Fuzzy Bigram duplicate check across customer's history
   const recentCustomerTickets = await Ticket.find({ customer: user.id })
     .sort({ createdAt: -1 })
     .limit(25)
@@ -421,6 +420,46 @@ const createTicket = async (payload, user) => {
     category
   );
   const duplicateMatch = rankedMatches[0] || null;
+
+  // Hard Anti-Spam Duplicate Stop:
+  // If the exact same customer (same name + same email) already has an ACTIVE ticket
+  // with the same or near-identical message (>= 80% match), block creating a duplicate
+  // and point them directly to their already-raised ticket!
+  if (duplicateMatch) {
+    const existing = duplicateMatch.ticket;
+    const isExistingActive =
+      existing.status !== 'resolved' && existing.status !== 'closed';
+    const sameIdentity =
+      (existing.customerName || '').trim().toLowerCase() ===
+        (user.fullName || user.username || '').trim().toLowerCase() &&
+      (existing.customerEmail || '').trim().toLowerCase() ===
+        (user.email || '').trim().toLowerCase();
+    const exactTextMatch =
+      existing.subject.trim().toLowerCase() === subject.toLowerCase() &&
+      existing.description.trim().toLowerCase() === description.toLowerCase();
+
+    if (
+      isExistingActive &&
+      sameIdentity &&
+      (exactTextMatch || duplicateMatch.score >= 80)
+    ) {
+      const dupErr = new ApiError(
+        409,
+        `This ticket is already raised under ${existing.ticketNumber} ("${existing.subject}"). Please add a follow-up update to ${existing.ticketNumber} instead of creating a duplicate ticket.`
+      );
+      dupErr.code = 'DUPLICATE_TICKET_BLOCKED';
+      dupErr.data = {
+        existingTicket: {
+          _id: existing._id,
+          ticketNumber: existing.ticketNumber,
+          subject: existing.subject,
+          status: existing.status,
+          score: duplicateMatch.score,
+        },
+      };
+      throw dupErr;
+    }
+  }
 
   // Repeat-reporter escalation: if same customer reports a duplicate issue and priority is Medium/Low, boost to High
   if (duplicateMatch && priorityLevel > 2) {
@@ -846,6 +885,19 @@ const mergeDuplicateTicket = async (ticketId, payload, user) => {
     throw new ApiError(404, 'Primary target ticket not found.');
   }
 
+  // Strict business rule: Support staff can ONLY merge tickets from the SAME customer name AND SAME email ID
+  const dupName = (duplicateTicket.customerName || '').trim().toLowerCase();
+  const dupEmail = (duplicateTicket.customerEmail || '').trim().toLowerCase();
+  const priName = (primaryTicket.customerName || '').trim().toLowerCase();
+  const priEmail = (primaryTicket.customerEmail || '').trim().toLowerCase();
+
+  if (dupName !== priName || dupEmail !== priEmail) {
+    throw new ApiError(
+      400,
+      `Cannot merge tickets from different customers. Both tickets must have the exact same Name and Email (${duplicateTicket.customerName} / ${duplicateTicket.customerEmail} vs ${primaryTicket.customerName} / ${primaryTicket.customerEmail}).`
+    );
+  }
+
   // Close duplicate ticket with Jira-style "duplicate" resolution
   duplicateTicket.status = 'closed';
   duplicateTicket.resolution = 'duplicate';
@@ -1069,6 +1121,128 @@ const splitMultiIssueTicket = async (ticketId, user) => {
   };
 };
 
+/**
+ * Support Staff Bulk Spam-Duplicate Merger:
+ * Finds all active/open tickets that share the EXACT same customerName + customerEmail
+ * AND the same/near-identical subject+description, keeps the oldest as ONE master ticket,
+ * and merges & closes all duplicates into it!
+ */
+const mergeAllSpamDuplicates = async (user) => {
+  assertDbReady();
+
+  const activeTickets = await Ticket.find({
+    status: { $nin: ['closed', 'resolved'] },
+    resolution: { $ne: 'duplicate' },
+  }).sort({ createdAt: 1 });
+
+  // Group strictly by customerName + customerEmail + normalized subject & description
+  const groups = new Map();
+
+  for (const t of activeTickets) {
+    const normName = (t.customerName || '').trim().toLowerCase();
+    const normEmail = (t.customerEmail || '').trim().toLowerCase();
+    const normSubject = (t.subject || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, '')
+      .replace(/\s+/g, ' ');
+    const normDesc = (t.description || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, '')
+      .replace(/\s+/g, ' ');
+
+    const key = `${normName}||${normEmail}||${normSubject}||${normDesc}`;
+    if (!groups.has(key)) {
+      groups.set(key, []);
+    }
+    groups.get(key).push(t);
+  }
+
+  let totalMerged = 0;
+  const mergedSummaries = [];
+
+  for (const [, bucket] of groups.entries()) {
+    if (bucket.length < 2) continue;
+
+    // Keep the earliest raised ticket as the ONE master ticket
+    const primary = bucket[0];
+    const duplicates = bucket.slice(1);
+    const mergedNumbers = [];
+
+    for (const dup of duplicates) {
+      dup.status = 'closed';
+      dup.resolution = 'duplicate';
+      dup.isPossibleDuplicate = true;
+      dup.duplicateOf = primary._id;
+      dup.duplicateScore = 100;
+      dup.duplicateReason = `Auto-merged spam duplicate into ${primary.ticketNumber} (exact same Name: ${primary.customerName}, Email: ${primary.customerEmail}, and message).`;
+      await dup.save();
+
+      await Message.create({
+        ticket: dup._id,
+        sender: mongoose.Types.ObjectId.isValid(user.id) ? user.id : null,
+        senderName: user.fullName || user.username,
+        senderRole: user.role,
+        body: `This duplicate ticket was merged into ${primary.ticketNumber} ("${primary.subject}"). All updates will be handled in ${primary.ticketNumber}.`,
+        isInternalNote: false,
+        isAiDraft: false,
+        approvalStatus: 'none',
+      });
+
+      await logActivity({
+        ticketId: dup._id,
+        actor: user.id,
+        actorName: user.fullName || user.username,
+        actorRole: user.role,
+        action: 'MERGED_AS_DUPLICATE',
+        details: `Bulk-merged into single primary ticket ${primary.ticketNumber} (verified same customer name & email).`,
+      });
+
+      mergedNumbers.push(dup.ticketNumber);
+      totalMerged += 1;
+    }
+
+    // Add ONE clean consolidated note on the primary ticket
+    await Message.create({
+      ticket: primary._id,
+      sender: mongoose.Types.ObjectId.isValid(user.id) ? user.id : null,
+      senderName: user.fullName || user.username,
+      senderRole: user.role,
+      body: `[Spam Duplicates Consolidated] Merged ${mergedNumbers.length} duplicate ticket(s) (${mergedNumbers.join(
+        ', '
+      )}) from ${primary.customerName} (${primary.customerEmail}) into this single active ticket.`,
+      isInternalNote: true,
+      isAiDraft: false,
+      approvalStatus: 'none',
+    });
+
+    await logActivity({
+      ticketId: primary._id,
+      actor: user.id,
+      actorName: user.fullName || user.username,
+      actorRole: user.role,
+      action: 'SPAM_DUPLICATES_MERGED',
+      details: `Consolidated ${mergedNumbers.length} duplicate spam ticket(s) (${mergedNumbers.join(', ')}) into ${primary.ticketNumber}.`,
+    });
+
+    mergedSummaries.push({
+      primaryTicketId: primary._id,
+      primaryTicketNumber: primary.ticketNumber,
+      customerName: primary.customerName,
+      customerEmail: primary.customerEmail,
+      mergedCount: mergedNumbers.length,
+      mergedTicketNumbers: mergedNumbers,
+    });
+  }
+
+  return {
+    totalMerged,
+    groupsConsolidated: mergedSummaries.length,
+    summaries: mergedSummaries,
+  };
+};
+
 module.exports = {
   createTicket,
   getTickets,
@@ -1077,6 +1251,7 @@ module.exports = {
   updateTicket,
   findSimilarBeforeCreate,
   mergeDuplicateTicket,
+  mergeAllSpamDuplicates,
   dismissDuplicateFlag,
   splitMultiIssueTicket,
   rankSimilarTickets,

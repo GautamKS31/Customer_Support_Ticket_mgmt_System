@@ -10,6 +10,13 @@ router.use(protect);
 // Jira Stage 1: Real-time pre-submission duplicate & help-article deflection (Customers only)
 router.get('/similar', authorizeRoles('customer'), ticketController.findSimilar);
 
+// Bulk consolidate spam duplicate tickets from the exact same Name + Email into ONE ticket
+router.post(
+  '/merge-spam-duplicates',
+  authorizeRoles('support_agent', 'manager'),
+  ticketController.mergeSpamDuplicates
+);
+
 // Core ticket routes
 router.post('/', authorizeRoles('customer'), ticketController.createTicket);
 router.get('/', ticketController.listTickets);

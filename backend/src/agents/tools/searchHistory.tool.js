@@ -30,10 +30,24 @@ const searchTicketHistoryTool = async (ticket) => {
     await ticket.save();
   }
 
-  const pastTickets = await Ticket.find({
+  const excludeIds = [ticket._id];
+  if (ticket.parentTicket) {
+    excludeIds.push(ticket.parentTicket);
+  }
+  if (Array.isArray(ticket.subTickets) && ticket.subTickets.length > 0) {
+    excludeIds.push(...ticket.subTickets);
+  }
+
+  const pastFilter = {
     customer: ticket.customer,
-    _id: { $ne: ticket._id },
-  })
+    _id: { $nin: excludeIds },
+  };
+  // Never flag sibling split child tickets (intentionally split for separate teams) as duplicates
+  if (ticket.parentTicket) {
+    pastFilter.parentTicket = { $ne: ticket.parentTicket };
+  }
+
+  const pastTickets = await Ticket.find(pastFilter)
     .sort({ createdAt: -1 })
     .limit(20);
 
@@ -85,8 +99,17 @@ const searchTicketHistoryTool = async (ticket) => {
       Math.round(vectorScore * 0.55 + lexicalScore * 0.45)
     );
 
-    const isMatch =
-      hybridScore >= 42 || vectorScore >= 62 || lexicalScore >= 50;
+    // Dense neural embeddings (gemini-embedding-001) have a ~55-65% baseline floor
+    // for any two English support tickets; true semantic duplicates score >= 78% vector
+    // (or >= 55% hybrid with strong vector backing).
+    const isDenseGemini =
+      embeddingProvider && embeddingProvider !== 'local-semantic-128d';
+
+    const isMatch = isDenseGemini
+      ? vectorScore >= 80 ||
+        (hybridScore >= 55 && vectorScore >= 70) ||
+        (lexicalScore >= 55 && vectorScore >= 65)
+      : hybridScore >= 48 || vectorScore >= 68 || lexicalScore >= 50;
 
     if (isMatch && hybridScore > bestHybrid) {
       bestHybrid = hybridScore;

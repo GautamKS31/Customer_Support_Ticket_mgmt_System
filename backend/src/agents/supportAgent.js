@@ -237,6 +237,11 @@ const runSupportAgentOnTicket = async (ticketId, actorUser) => {
     ticket.duplicateOf = historyResult.topMatch.ticketId;
     ticket.duplicateScore = historyResult.topMatch.score;
     ticket.duplicateReason = historyResult.summary;
+  } else if (ticket.resolution !== 'duplicate') {
+    ticket.isPossibleDuplicate = false;
+    ticket.duplicateOf = null;
+    ticket.duplicateScore = 0;
+    ticket.duplicateReason = '';
   }
 
   if (

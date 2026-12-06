@@ -35,6 +35,7 @@ const errorMiddleware = (err, req, res, next) => {
     success: false,
     statusCode,
     code: err.code || undefined,
+    data: err.data || undefined,
     message,
     errors,
   });

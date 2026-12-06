@@ -10,8 +10,9 @@ import {
   Flame,
   CheckCircle2,
   ArrowRight,
+  GitMerge,
 } from 'lucide-react';
-import { getTicketsApi } from '../api/ticketApi';
+import { getTicketsApi, mergeSpamDuplicatesApi } from '../api/ticketApi';
 import { runBulkAiTriageApi } from '../api/aiApi';
 import { useToast } from '../context/ToastContext';
 import {
@@ -41,6 +42,7 @@ const TicketsPage = () => {
   });
   const [loading, setLoading] = useState(true);
   const [bulkTriaging, setBulkTriaging] = useState(false);
+  const [mergingSpam, setMergingSpam] = useState(false);
 
   const [search, setSearch] = useState(searchParams.get('search') || '');
   const [priorityFilter, setPriorityFilter] = useState(
@@ -102,6 +104,19 @@ const TicketsPage = () => {
     }
   };
 
+  const handleMergeSpamDuplicates = async () => {
+    setMergingSpam(true);
+    try {
+      const res = await mergeSpamDuplicatesApi();
+      showToast(res.message, res.data?.totalMerged > 0 ? 'success' : 'info');
+      fetchTickets();
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setMergingSpam(false);
+    }
+  };
+
   const applyQuickView = (view) => {
     setQuickView(view);
     if (view === 'all') {
@@ -144,6 +159,16 @@ const TicketsPage = () => {
           </p>
         </div>
         <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn-banner-cta"
+            onClick={handleMergeSpamDuplicates}
+            disabled={mergingSpam}
+            title="Merge duplicate tickets that share the exact same customer name, email, and message into one ticket"
+          >
+            <GitMerge size={16} />
+            {mergingSpam ? 'Merging Duplicates...' : 'Merge Spam Duplicates'}
+          </button>
           <button
             type="button"
             className="btn-banner-ai"
