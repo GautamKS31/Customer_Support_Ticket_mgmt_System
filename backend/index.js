@@ -1,11 +1,13 @@
 const env = require('./src/config/env');
 const { connectDB } = require('./src/config/db');
 const { ensureDefaultAdminInDb } = require('./src/services/auth.service');
+const { seedDefaultKnowledgeArticles } = require('./src/services/kb.service');
 const app = require('./src/app');
 
 const startServer = async () => {
   await connectDB();
   await ensureDefaultAdminInDb();
+  await seedDefaultKnowledgeArticles();
 
   const server = app.listen(env.port, (err) => {
     if (err) {

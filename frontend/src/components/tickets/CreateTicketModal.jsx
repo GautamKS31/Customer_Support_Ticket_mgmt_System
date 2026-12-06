@@ -1,7 +1,14 @@
-import { useState } from 'react';
-import { Send, Sparkles } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  Send,
+  Sparkles,
+  AlertTriangle,
+  BookOpen,
+  ArrowRight,
+  Zap,
+} from 'lucide-react';
 import Modal from '../common/Modal';
-import { createTicketApi } from '../../api/ticketApi';
+import { createTicketApi, findSimilarTicketsApi } from '../../api/ticketApi';
 import { useToast } from '../../context/ToastContext';
 import {
   TICKET_CATEGORIES,
@@ -18,15 +25,76 @@ const INITIAL_FORM = {
   description: '',
 };
 
-const CreateTicketModal = ({ isOpen, onClose, onTicketCreated }) => {
+const CreateTicketModal = ({
+  isOpen,
+  onClose,
+  onTicketCreated,
+  onSelectExistingTicket,
+}) => {
   const [form, setForm] = useState(INITIAL_FORM);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+
+  // Jira Stage 1 Live Deflection State
+  const [checkingSimilar, setCheckingSimilar] = useState(false);
+  const [deflection, setDeflection] = useState({
+    similarTickets: [],
+    suggestedArticles: [],
+    urgencyAdvice: null,
+  });
+
   const { showToast } = useToast();
+
+  const resolvedCategory =
+    form.category === 'Other' ? form.customCategory.trim() : form.category;
+
+  // Debounced live pre-submission check as user types Subject / Description
+  useEffect(() => {
+    if (!isOpen) return undefined;
+
+    const subject = form.subject.trim();
+    const description = form.description.trim();
+
+    if (subject.length < 3 && description.length < 6) {
+      setDeflection({
+        similarTickets: [],
+        suggestedArticles: [],
+        urgencyAdvice: null,
+      });
+      return undefined;
+    }
+
+    const timer = setTimeout(async () => {
+      setCheckingSimilar(true);
+      try {
+        const res = await findSimilarTicketsApi({
+          subject,
+          description,
+          category: resolvedCategory,
+        });
+        setDeflection({
+          similarTickets: res.data?.similarTickets || [],
+          suggestedArticles: res.data?.suggestedArticles || [],
+          urgencyAdvice: res.data?.urgencyAdvice || null,
+        });
+      } catch {
+        // Silent fail so typing experience is never disrupted
+      } finally {
+        setCheckingSimilar(false);
+      }
+    }, 350);
+
+    return () => clearTimeout(timer);
+  }, [isOpen, form.subject, form.description, resolvedCategory]);
 
   const handleClose = () => {
     setError('');
     setForm(INITIAL_FORM);
+    setDeflection({
+      similarTickets: [],
+      suggestedArticles: [],
+      urgencyAdvice: null,
+    });
     onClose();
   };
 
@@ -52,13 +120,10 @@ const CreateTicketModal = ({ isOpen, onClose, onTicketCreated }) => {
       return;
     }
 
-    const finalCategory =
-      form.category === 'Other'
-        ? form.customCategory.trim()
-        : form.category;
-
-    if (form.category === 'Other' && finalCategory.length < 2) {
-      setError('Please specify your custom issue category (e.g., Submission Error).');
+    if (form.category === 'Other' && resolvedCategory.length < 2) {
+      setError(
+        'Please specify your custom issue category (e.g., Submission Error).'
+      );
       return;
     }
 
@@ -71,7 +136,7 @@ const CreateTicketModal = ({ isOpen, onClose, onTicketCreated }) => {
     try {
       const res = await createTicketApi({
         subject: form.subject.trim(),
-        category: finalCategory,
+        category: resolvedCategory,
         channel: form.channel,
         priority: form.priority,
         description: form.description.trim(),
@@ -93,16 +158,21 @@ const CreateTicketModal = ({ isOpen, onClose, onTicketCreated }) => {
     }
   };
 
+  const showUrgencySuggestion =
+    deflection.urgencyAdvice &&
+    deflection.urgencyAdvice.recommendedPriority !== form.priority &&
+    (form.priority === 'low' || form.priority === 'medium');
+
   return (
     <Modal
       isOpen={isOpen}
       onClose={handleClose}
       title="Raise a Support Ticket"
-      subtitle="Select priority (1 = Urgent to 4 = Low) and choose a category or enter your own."
-      maxWidth={640}
+      subtitle="Live Jira-style duplicate check & AI help-article assistant runs automatically as you type."
+      maxWidth={680}
     >
       <div className="quick-demo-bar">
-        <span>Testing the duplicate login scenario?</span>
+        <span>Quick demo shortcut (static sample text):</span>
         <button
           type="button"
           className="demo-fill-btn"
@@ -127,13 +197,86 @@ const CreateTicketModal = ({ isOpen, onClose, onTicketCreated }) => {
             id="ticket-subject"
             type="text"
             className="form-input form-input-plain"
-            placeholder="e.g., Unable to sign in to dashboard after password reset"
+            placeholder="e.g., Unable to sign in — 401 session error"
             value={form.subject}
             onChange={(e) =>
               setForm((prev) => ({ ...prev, subject: e.target.value }))
             }
           />
         </div>
+
+        {/* Jira Stage 1 Live Duplicate Deflection Panel */}
+        {(checkingSimilar ||
+          deflection.similarTickets.length > 0 ||
+          deflection.suggestedArticles.length > 0) && (
+          <div className="deflection-box">
+            {checkingSimilar && (
+              <div className="deflection-checking">
+                Checking your ticket history &amp; help articles...
+              </div>
+            )}
+
+            {deflection.similarTickets.length > 0 && (
+              <div className="deflection-section">
+                <div className="deflection-title deflection-warn">
+                  <AlertTriangle size={14} />
+                  Wait — Is this related to an existing open ticket? (Avoid
+                  Duplicates)
+                </div>
+                <div className="deflection-list">
+                  {deflection.similarTickets.map((item) => (
+                    <div key={item._id} className="deflection-item">
+                      <div>
+                        <span className="ticket-num">{item.ticketNumber}</span>{' '}
+                        <strong>{item.subject}</strong>
+                        <span className="deflection-score">
+                          {item.score}% match
+                        </span>
+                      </div>
+                      {onSelectExistingTicket && (
+                        <button
+                          type="button"
+                          className="deflection-cta"
+                          onClick={() => {
+                            onSelectExistingTicket(item._id);
+                            handleClose();
+                          }}
+                        >
+                          Add Follow-Up Instead
+                          <ArrowRight size={12} />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {deflection.suggestedArticles.length > 0 && (
+              <div className="deflection-section">
+                <div className="deflection-title deflection-kb">
+                  <BookOpen size={14} />
+                  AI Suggested Help Articles (Instant Self-Service)
+                </div>
+                <div className="deflection-list">
+                  {deflection.suggestedArticles.slice(0, 2).map((art) => (
+                    <div key={art._id} className="deflection-kb-item">
+                      <strong>
+                        {art.articleCode}: {art.title}
+                      </strong>
+                      <p>{art.summary}</p>
+                      {art.resolutionSteps?.[0] && (
+                        <span className="deflection-step-hint">
+                          Quick Fix: {art.resolutionSteps[0]}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="form-row">
           <div className="form-group">
@@ -197,6 +340,35 @@ const CreateTicketModal = ({ isOpen, onClose, onTicketCreated }) => {
                 setForm((prev) => ({ ...prev, customCategory: e.target.value }))
               }
             />
+          </div>
+        )}
+
+        {/* AI Urgency Advisor Banner */}
+        {showUrgencySuggestion && (
+          <div className="urgency-advice-bar">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <Zap size={15} color="#dc2626" />
+              <span>
+                <strong>AI Priority Advisor:</strong>{' '}
+                {deflection.urgencyAdvice.reason}. Recommended:{' '}
+                <strong>
+                  {deflection.urgencyAdvice.recommendedLevel} ·{' '}
+                  {deflection.urgencyAdvice.recommendedPriority.toUpperCase()}
+                </strong>
+              </span>
+            </div>
+            <button
+              type="button"
+              className="demo-fill-btn"
+              onClick={() =>
+                setForm((prev) => ({
+                  ...prev,
+                  priority: deflection.urgencyAdvice.recommendedPriority,
+                }))
+              }
+            >
+              Apply
+            </button>
           </div>
         )}
 

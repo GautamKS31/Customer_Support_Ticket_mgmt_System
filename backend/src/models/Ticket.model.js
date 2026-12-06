@@ -59,7 +59,6 @@ const ticketSchema = new mongoose.Schema(
       minlength: [10, 'Please provide at least 10 characters of detail'],
       maxlength: [4000, 'Description cannot exceed 4000 characters'],
     },
-    // Hybrid category: supports preset dropdown options OR custom text (e.g., "Submission Error")
     category: {
       type: String,
       required: [true, 'Category is required'],
@@ -85,11 +84,24 @@ const ticketSchema = new mongoose.Schema(
       default: 3,
       index: true,
     },
+    autoEscalated: {
+      type: Boolean,
+      default: false,
+    },
+    escalationReason: {
+      type: String,
+      default: '',
+    },
     status: {
       type: String,
       enum: TICKET_STATUSES,
       default: 'open',
       index: true,
+    },
+    resolution: {
+      type: String,
+      enum: ['none', 'fixed', 'duplicate', 'wont_fix'],
+      default: 'none',
     },
     customer: {
       type: mongoose.Schema.Types.ObjectId,
@@ -116,6 +128,7 @@ const ticketSchema = new mongoose.Schema(
     isPossibleDuplicate: {
       type: Boolean,
       default: false,
+      index: true,
     },
     duplicateOf: {
       type: mongoose.Schema.Types.ObjectId,
@@ -136,6 +149,27 @@ const ticketSchema = new mongoose.Schema(
       type: String,
       default: '',
     },
+    aiTriage: {
+      ranAt: { type: Date, default: null },
+      provider: { type: String, default: '' },
+      duplicateVerdict: { type: String, default: '' },
+      recommendedPriority: { type: String, default: '' },
+      matchedArticles: [
+        {
+          articleId: { type: mongoose.Schema.Types.ObjectId, ref: 'KnowledgeArticle' },
+          articleCode: String,
+          title: String,
+          relevanceScore: Number,
+        },
+      ],
+      toolTrace: [
+        {
+          tool: String,
+          summary: String,
+          timestamp: Date,
+        },
+      ],
+    },
     slaDueAt: {
       type: Date,
       required: true,
@@ -146,6 +180,11 @@ const ticketSchema = new mongoose.Schema(
     timestamps: true,
   }
 );
+
+// Jira-style compound indexes for O(log n) priority queues and duplicate candidate lookups
+ticketSchema.index({ status: 1, priorityLevel: 1, slaDueAt: 1 });
+ticketSchema.index({ customer: 1, createdAt: -1 });
+ticketSchema.index({ subject: 'text', description: 'text', category: 'text' });
 
 const Ticket = mongoose.model('Ticket', ticketSchema);
 

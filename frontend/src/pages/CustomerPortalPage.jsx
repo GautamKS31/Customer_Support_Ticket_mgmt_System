@@ -480,6 +480,13 @@ const CustomerPortalPage = () => {
         isOpen={isCreateModalOpen}
         onClose={() => setIsCreateModalOpen(false)}
         onTicketCreated={handleTicketCreated}
+        onSelectExistingTicket={(existingId) => {
+          setSelectedTicketId(existingId);
+          showToast(
+            'Switched to your existing ticket — add your follow-up update below!',
+            'info'
+          );
+        }}
       />
     </div>
   );

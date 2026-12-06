@@ -5,9 +5,11 @@ const {
   PRIORITY_LEVEL_MAP,
   LEVEL_TO_PRIORITY_MAP,
   TICKET_CHANNELS,
+  TICKET_STATUSES,
 } = require('../models/Ticket.model');
 const { Message } = require('../models/Message.model');
 const { logActivity, getTicketActivities } = require('./activity.service');
+const kbService = require('./kb.service');
 const { isDbConnected } = require('../config/db');
 const ApiError = require('../utils/ApiError');
 
@@ -49,7 +51,43 @@ const STOP_WORDS = new Set([
   'cannot',
   'cant',
   'unable',
+  'team',
+  'hello',
+  'thanks',
 ]);
+
+// Urgency keywords so critical issues are never missed even if submitted as Low/Medium
+const URGENT_SIGNALS = [
+  'urgent',
+  'emergency',
+  'production down',
+  'system down',
+  'outage',
+  'locked out',
+  'cannot login',
+  'unable to login',
+  '401',
+  'security breach',
+  'hacked',
+  'charged twice',
+  'double charge',
+  'data loss',
+  'critical',
+  'blocker',
+];
+
+const HIGH_SIGNALS = [
+  'crash',
+  'crashing',
+  '500',
+  'payment failed',
+  'checkout failed',
+  'submission error',
+  'upload failed',
+  'happened twice',
+  'second time',
+  'blocked',
+];
 
 const assertDbReady = () => {
   if (!isDbConnected()) {
@@ -69,9 +107,62 @@ const normalizePriority = (input) => {
   return 'medium';
 };
 
-const calculateSlaDueDate = (priority) => {
+const calculateSlaDueDate = (priority, fromTime = Date.now()) => {
   const hours = SLA_HOURS_BY_PRIORITY[priority] || 24;
-  return new Date(Date.now() + hours * 60 * 60 * 1000);
+  return new Date(fromTime + hours * 60 * 60 * 1000);
+};
+
+const enrichTicketMetrics = (ticket) => {
+  if (!ticket) return ticket;
+  const priorityLevel =
+    ticket.priorityLevel || PRIORITY_LEVEL_MAP[ticket.priority] || 3;
+  const isClosed = ticket.status === 'resolved' || ticket.status === 'closed';
+  const totalSlaMs = (SLA_HOURS_BY_PRIORITY[ticket.priority] || 24) * 3600 * 1000;
+  const remainingMs = ticket.slaDueAt
+    ? new Date(ticket.slaDueAt).getTime() - Date.now()
+    : totalSlaMs;
+  const remainingMinutes = Math.round(remainingMs / 60000);
+
+  let slaStatus = 'healthy';
+  if (isClosed) {
+    slaStatus = 'resolved';
+  } else if (remainingMs <= 0) {
+    slaStatus = 'breached';
+  } else if (remainingMs <= totalSlaMs * 0.25 || remainingMinutes <= 30) {
+    slaStatus = 'at_risk';
+  }
+
+  return {
+    ...ticket,
+    priorityLevel,
+    slaStatus,
+    slaRemainingMinutes: remainingMinutes,
+  };
+};
+
+const evaluateUrgencySignals = (subject = '', description = '') => {
+  const combined = `${subject} ${description}`.toLowerCase();
+  const matchedUrgent = URGENT_SIGNALS.filter((k) => combined.includes(k));
+  if (matchedUrgent.length > 0) {
+    return {
+      recommendedPriority: 'urgent',
+      recommendedLevel: 1,
+      matchedSignals: matchedUrgent.slice(0, 3),
+      reason: `Detected critical urgency signal(s): ${matchedUrgent.slice(0, 3).join(', ')}`,
+    };
+  }
+
+  const matchedHigh = HIGH_SIGNALS.filter((k) => combined.includes(k));
+  if (matchedHigh.length > 0) {
+    return {
+      recommendedPriority: 'high',
+      recommendedLevel: 2,
+      matchedSignals: matchedHigh.slice(0, 3),
+      reason: `Detected high-impact signal(s): ${matchedHigh.slice(0, 3).join(', ')}`,
+    };
+  }
+
+  return null;
 };
 
 const generateTicketNumber = async () => {
@@ -97,81 +188,177 @@ const generateTicketNumber = async () => {
   return candidate;
 };
 
-const extractKeywords = (text = '') =>
+const extractTokens = (text = '') =>
   text
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, ' ')
     .split(/\s+/)
     .filter((word) => word.length >= 3 && !STOP_WORDS.has(word));
 
+const buildCharBigrams = (text = '') => {
+  const cleaned = text.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const bigrams = new Set();
+  for (let i = 0; i < cleaned.length - 1; i += 1) {
+    bigrams.add(cleaned.slice(i, i + 2));
+  }
+  return bigrams;
+};
+
+const computeDiceBigramScore = (textA, textB) => {
+  const setA = buildCharBigrams(textA);
+  const setB = buildCharBigrams(textB);
+  if (!setA.size || !setB.size) return 0;
+  let overlap = 0;
+  for (const bg of setA) {
+    if (setB.has(bg)) overlap += 1;
+  }
+  return (2 * overlap) / (setA.size + setB.size);
+};
+
 /**
- * Duplicate Detection (Phase 1 Deterministic Baseline):
- * Tokenization + Stop-Word Filtering + Jaccard Similarity + Same-Category Boost.
- * Formula: Jaccard(A, B) = |A ∩ B| / |A ∪ B|
+ * Jira Service Management Inspired Duplicate Similarity Engine:
+ * Combines 4 weighted signals:
+ *  1. IDF-Weighted Token Cosine/Overlap Similarity (55%) - rare words like "401", "otp", "login" score higher
+ *  2. Character Bigram Dice-Sørensen Fuzzy Similarity on Subject (25%) - catches typos ("loggin" vs "login")
+ *  3. Same Category Signal (+12%)
+ *  4. Recency Decay Boost (+8% if ticket was created within last 48 hours)
  */
-const findPotentialDuplicate = async (
-  customerId,
-  subject,
-  description,
-  category
-) => {
-  const recentCustomerTickets = await Ticket.find({ customer: customerId })
-    .sort({ createdAt: -1 })
-    .limit(20)
-    .lean();
+const rankSimilarTickets = (candidates, subject, description, category) => {
+  if (!candidates.length) return [];
 
-  if (!recentCustomerTickets.length) return null;
+  const incomingText = `${subject} ${description}`.trim();
+  const incomingTokens = [...new Set(extractTokens(incomingText))];
+  if (!incomingTokens.length && subject.trim().length < 3) return [];
 
-  const incomingSet = new Set(extractKeywords(`${subject} ${description}`));
-  if (!incomingSet.size) return null;
+  // Build document frequency (DF) across candidate window for IDF weighting
+  const docTokensList = candidates.map((c) => ({
+    ticket: c,
+    tokens: new Set(extractTokens(`${c.subject} ${c.description}`)),
+  }));
 
-  let bestMatch = null;
-  let bestScore = 0;
-
-  for (const prev of recentCustomerTickets) {
-    const prevSet = new Set(
-      extractKeywords(`${prev.subject} ${prev.description}`)
-    );
-    if (!prevSet.size) continue;
-
-    const intersection = [...incomingSet].filter((w) => prevSet.has(w));
-    if (!intersection.length) continue;
-
-    const unionSize = new Set([...incomingSet, ...prevSet]).size;
-    const jaccard = intersection.length / unionSize;
-    const sameCategory =
-      (prev.category || '').toLowerCase() === (category || '').toLowerCase();
-
-    // Weighted similarity percentage (0..100): Jaccard base + 15% boost for identical category
-    const similarityPct = Math.min(
-      100,
-      Math.round(jaccard * 100 + (sameCategory ? 15 : 0))
-    );
-
-    const isMatch =
-      similarityPct >= 35 ||
-      intersection.length >= 2 ||
-      (sameCategory && intersection.length >= 1);
-
-    if (isMatch && similarityPct > bestScore) {
-      bestScore = similarityPct;
-      bestMatch = {
-        ticket: prev,
-        score: similarityPct,
-        sharedWords: intersection.slice(0, 5),
-      };
+  const totalDocs = candidates.length + 1;
+  const df = new Map();
+  for (const token of incomingTokens) {
+    df.set(token, (df.get(token) || 0) + 1);
+  }
+  for (const item of docTokensList) {
+    for (const token of item.tokens) {
+      df.set(token, (df.get(token) || 0) + 1);
     }
   }
 
-  return bestMatch;
+  const getIdf = (word) => Math.log(1 + totalDocs / ((df.get(word) || 0) + 1));
+
+  const incomingWeightSum =
+    incomingTokens.reduce((sum, w) => sum + getIdf(w), 0) || 1;
+
+  const ranked = [];
+
+  for (const { ticket: prev, tokens: prevSet } of docTokensList) {
+    const sharedWords = incomingTokens.filter((w) => prevSet.has(w));
+    const sharedWeight = sharedWords.reduce((sum, w) => sum + getIdf(w), 0);
+    const prevWeightSum =
+      [...prevSet].reduce((sum, w) => sum + getIdf(w), 0) || 1;
+
+    // IDF-weighted harmonic overlap (F1-like)
+    const tokenScore =
+      sharedWeight > 0
+        ? (2 * sharedWeight) / (incomingWeightSum + prevWeightSum)
+        : 0;
+
+    // Fuzzy character bigram match on subject (handles typos!)
+    const fuzzySubjectScore = computeDiceBigramScore(subject, prev.subject || '');
+
+    const sameCategory =
+      category &&
+      prev.category &&
+      prev.category.toLowerCase() === category.toLowerCase();
+
+    const ageHours =
+      (Date.now() - new Date(prev.createdAt).getTime()) / (1000 * 60 * 60);
+    const recentBoost = ageHours <= 48 ? 0.08 : ageHours <= 168 ? 0.04 : 0;
+
+    const combined =
+      tokenScore * 0.55 +
+      fuzzySubjectScore * 0.25 +
+      (sameCategory ? 0.12 : 0) +
+      recentBoost;
+
+    const scorePct = Math.min(99, Math.round(combined * 100));
+
+    if (scorePct >= 34 && (sharedWords.length >= 1 || fuzzySubjectScore >= 0.45)) {
+      ranked.push({
+        ticket: enrichTicketMetrics(prev),
+        score: scorePct,
+        sharedWords: sharedWords.slice(0, 5),
+        fuzzySubjectPct: Math.round(fuzzySubjectScore * 100),
+      });
+    }
+  }
+
+  return ranked.sort((a, b) => b.score - a.score);
 };
 
-const attachPriorityLevel = (ticket) => {
-  if (!ticket) return ticket;
+/**
+ * Jira Stage 1: Real-Time Pre-Submission Deflection
+ * Called while the customer is typing their Subject / Description BEFORE creating a duplicate ticket.
+ */
+const findSimilarBeforeCreate = async (query = {}, user) => {
+  assertDbReady();
+
+  const subject = (query.subject || '').trim();
+  const description = (query.description || '').trim();
+  const category = (query.category || '').trim();
+
+  if (subject.length < 3 && description.length < 6) {
+    return {
+      similarTickets: [],
+      suggestedArticles: [],
+      urgencyAdvice: null,
+    };
+  }
+
+  const candidateFilter =
+    user.role === 'customer'
+      ? { customer: user.id, status: { $ne: 'closed' } }
+      : { status: { $ne: 'closed' } };
+
+  const [candidates, suggestedArticles] = await Promise.all([
+    Ticket.find(candidateFilter)
+      .sort({ createdAt: -1 })
+      .limit(25)
+      .select(
+        'ticketNumber subject description category priority priorityLevel status slaDueAt createdAt'
+      )
+      .lean(),
+    kbService.searchRelevantArticles(`${subject} ${description}`, category, 3),
+  ]);
+
+  const ranked = rankSimilarTickets(candidates, subject, description, category).slice(0, 3);
+  const urgencyAdvice = evaluateUrgencySignals(subject, description);
+
   return {
-    ...ticket,
-    priorityLevel:
-      ticket.priorityLevel || PRIORITY_LEVEL_MAP[ticket.priority] || 3,
+    similarTickets: ranked.map((r) => ({
+      _id: r.ticket._id,
+      ticketNumber: r.ticket.ticketNumber,
+      subject: r.ticket.subject,
+      status: r.ticket.status,
+      priority: r.ticket.priority,
+      priorityLevel: r.ticket.priorityLevel,
+      createdAt: r.ticket.createdAt,
+      score: r.score,
+      sharedWords: r.sharedWords,
+    })),
+    suggestedArticles: suggestedArticles.map((a) => ({
+      _id: a._id,
+      articleCode: a.articleCode,
+      title: a.title,
+      category: a.category,
+      summary: a.summary,
+      resolutionSteps: a.resolutionSteps,
+      relevanceScore: a.relevanceScore,
+    })),
+    urgencyAdvice,
   };
 };
 
@@ -180,14 +367,15 @@ const createTicket = async (payload, user) => {
 
   const subject = (payload.subject || '').trim();
   const description = (payload.description || '').trim();
-  const priority = normalizePriority(payload.priority ?? payload.priorityLevel);
-  const priorityLevel = PRIORITY_LEVEL_MAP[priority];
+  let priority = normalizePriority(payload.priority ?? payload.priorityLevel);
+  let priorityLevel = PRIORITY_LEVEL_MAP[priority];
   const channel = TICKET_CHANNELS.includes(payload.channel)
     ? payload.channel
     : 'web_portal';
 
   const rawCategory = (payload.category || '').trim();
-  const category = rawCategory.length >= 2 ? rawCategory.slice(0, 60) : 'Login & Access';
+  const category =
+    rawCategory.length >= 2 ? rawCategory.slice(0, 60) : 'Login & Access';
 
   if (subject.length < 3) {
     throw new ApiError(400, 'Subject must be at least 3 characters long.');
@@ -207,15 +395,43 @@ const createTicket = async (payload, user) => {
     );
   }
 
-  const ticketNumber = await generateTicketNumber();
-  const slaDueAt = calculateSlaDueDate(priority);
+  // Auto-escalation check so urgent tickets submitted as Low/Medium are NEVER missed
+  let autoEscalated = false;
+  let escalationReason = '';
+  const urgencySignal = evaluateUrgencySignals(subject, description);
+  if (urgencySignal && urgencySignal.recommendedLevel < priorityLevel) {
+    priority = urgencySignal.recommendedPriority;
+    priorityLevel = urgencySignal.recommendedLevel;
+    autoEscalated = true;
+    escalationReason = `Auto-escalated to Priority ${priorityLevel} (${priority.toUpperCase()}): ${urgencySignal.reason}`;
+  }
 
-  const duplicateMatch = await findPotentialDuplicate(
-    user.id,
+  // Jira Stage 2: Post-submission TF-IDF + Fuzzy Bigram duplicate check across customer's history
+  const recentCustomerTickets = await Ticket.find({ customer: user.id })
+    .sort({ createdAt: -1 })
+    .limit(25)
+    .lean();
+
+  const rankedMatches = rankSimilarTickets(
+    recentCustomerTickets,
     subject,
     description,
     category
   );
+  const duplicateMatch = rankedMatches[0] || null;
+
+  // Repeat-reporter escalation: if same customer reports a duplicate issue and priority is Medium/Low, boost to High
+  if (duplicateMatch && priorityLevel > 2) {
+    priority = 'high';
+    priorityLevel = 2;
+    autoEscalated = true;
+    escalationReason =
+      escalationReason ||
+      `Auto-escalated to Priority 2 (HIGH) because customer reported a recurring issue matching ${duplicateMatch.ticket.ticketNumber}.`;
+  }
+
+  const ticketNumber = await generateTicketNumber();
+  const slaDueAt = calculateSlaDueDate(priority);
 
   const ticket = await Ticket.create({
     ticketNumber,
@@ -225,6 +441,8 @@ const createTicket = async (payload, user) => {
     channel,
     priority,
     priorityLevel,
+    autoEscalated,
+    escalationReason,
     status: 'open',
     customer: user.id,
     customerName: user.fullName || user.username,
@@ -234,7 +452,7 @@ const createTicket = async (payload, user) => {
     duplicateOf: duplicateMatch ? duplicateMatch.ticket._id : null,
     duplicateScore: duplicateMatch ? duplicateMatch.score : 0,
     duplicateReason: duplicateMatch
-      ? `${duplicateMatch.score}% similarity with ${duplicateMatch.ticket.ticketNumber} ("${duplicateMatch.ticket.subject}") — matched keywords: ${duplicateMatch.sharedWords.join(', ')}`
+      ? `${duplicateMatch.score}% similarity with ${duplicateMatch.ticket.ticketNumber} ("${duplicateMatch.ticket.subject}") — matched keywords: ${duplicateMatch.sharedWords.join(', ') || 'fuzzy subject match'}`
       : '',
   });
 
@@ -258,10 +476,20 @@ const createTicket = async (payload, user) => {
     details: `Raised via ${channel === 'email' ? 'Email' : 'Web Portal'} with Priority ${priorityLevel} (${priority.toUpperCase()}) in "${category}".`,
   });
 
+  if (autoEscalated) {
+    await logActivity({
+      ticketId: ticket._id,
+      actorName: 'SLA Auto-Escalation Engine',
+      actorRole: 'system',
+      action: 'AUTO_ESCALATED',
+      details: escalationReason,
+    });
+  }
+
   if (duplicateMatch) {
     await logActivity({
       ticketId: ticket._id,
-      actorName: 'System Triage',
+      actorName: 'Jira Duplicate Engine',
       actorRole: 'system',
       action: 'DUPLICATE_DETECTED',
       details: ticket.duplicateReason,
@@ -269,11 +497,14 @@ const createTicket = async (payload, user) => {
   }
 
   const populated = await Ticket.findById(ticket._id)
-    .populate('duplicateOf', 'ticketNumber subject status priority priorityLevel createdAt')
+    .populate(
+      'duplicateOf',
+      'ticketNumber subject status priority priorityLevel createdAt'
+    )
     .populate('assignedTo', 'fullName username email role')
     .lean();
 
-  return attachPriorityLevel(populated);
+  return enrichTicketMetrics(populated);
 };
 
 const getTickets = async (query = {}, user) => {
@@ -290,8 +521,7 @@ const getTickets = async (query = {}, user) => {
   }
 
   if (query.priority && query.priority !== 'all') {
-    const normalized = normalizePriority(query.priority);
-    filter.priority = normalized;
+    filter.priority = normalizePriority(query.priority);
   }
 
   if (query.category && query.category !== 'all') {
@@ -300,6 +530,10 @@ const getTickets = async (query = {}, user) => {
 
   if (query.channel && query.channel !== 'all') {
     filter.channel = query.channel;
+  }
+
+  if (query.duplicates === 'true') {
+    filter.isPossibleDuplicate = true;
   }
 
   if (query.search && query.search.trim()) {
@@ -319,40 +553,53 @@ const getTickets = async (query = {}, user) => {
         { category: regex },
         { priority: regex },
         { customerName: regex },
+        { customerEmail: regex },
       ];
     }
   }
 
-  // Sort by Priority Queue (1 -> 2 -> 3 -> 4, then earliest SLA) or newest first
   const sortOrder =
-    query.sort === 'priority'
-      ? { priorityLevel: 1, slaDueAt: 1, createdAt: -1 }
-      : { createdAt: -1 };
+    query.sort === 'newest'
+      ? { createdAt: -1 }
+      : { priorityLevel: 1, slaDueAt: 1, createdAt: -1 };
 
   const rawTickets = await Ticket.find(filter)
-    .populate('duplicateOf', 'ticketNumber subject status priority priorityLevel createdAt')
+    .populate(
+      'duplicateOf',
+      'ticketNumber subject status priority priorityLevel createdAt'
+    )
     .populate('assignedTo', 'fullName username email role')
     .sort(sortOrder)
     .lean();
 
-  const tickets = rawTickets.map(attachPriorityLevel);
+  let tickets = rawTickets.map(enrichTicketMetrics);
+
+  if (query.sla === 'at_risk') {
+    tickets = tickets.filter(
+      (t) => t.slaStatus === 'breached' || t.slaStatus === 'at_risk'
+    );
+  }
 
   const baseScope = user.role === 'customer' ? { customer: user.id } : {};
-  const allScoped = await Ticket.find(baseScope)
-    .select('status priority isPossibleDuplicate')
+  const allScopedRaw = await Ticket.find(baseScope)
+    .select('status priority priorityLevel slaDueAt isPossibleDuplicate')
     .lean();
+  const allScoped = allScopedRaw.map(enrichTicketMetrics);
 
   const summary = {
     total: allScoped.length,
     open: allScoped.filter((t) => t.status === 'open').length,
-    inProgress: allScoped.filter(
-      (t) => t.status === 'in_progress' || t.status === 'pending_approval'
-    ).length,
+    inProgress: allScoped.filter((t) => t.status === 'in_progress').length,
+    pendingApproval: allScoped.filter((t) => t.status === 'pending_approval')
+      .length,
     urgent: allScoped.filter(
       (t) =>
         t.priority === 'urgent' &&
         t.status !== 'resolved' &&
         t.status !== 'closed'
+    ).length,
+    slaAtRisk: allScoped.filter(
+      (t) => t.slaStatus === 'breached' || t.slaStatus === 'at_risk'
     ).length,
     resolved: allScoped.filter(
       (t) => t.status === 'resolved' || t.status === 'closed'
@@ -371,7 +618,10 @@ const getTicketById = async (ticketId, user) => {
   }
 
   const rawTicket = await Ticket.findById(ticketId)
-    .populate('duplicateOf', 'ticketNumber subject status priority priorityLevel createdAt')
+    .populate(
+      'duplicateOf',
+      'ticketNumber subject status priority priorityLevel createdAt'
+    )
     .populate('assignedTo', 'fullName username email role')
     .lean();
 
@@ -392,12 +642,25 @@ const getTicketById = async (ticketId, user) => {
     messageFilter.approvalStatus = { $in: ['none', 'approved'] };
   }
 
-  const [messages, activities] = await Promise.all([
+  const [messages, activities, customerHistory] = await Promise.all([
     Message.find(messageFilter).sort({ createdAt: 1 }).lean(),
     getTicketActivities(rawTicket._id),
+    Ticket.find({
+      customer: rawTicket.customer,
+      _id: { $ne: rawTicket._id },
+    })
+      .sort({ createdAt: -1 })
+      .limit(8)
+      .select('ticketNumber subject status priority priorityLevel category createdAt')
+      .lean(),
   ]);
 
-  return { ticket: attachPriorityLevel(rawTicket), messages, activities };
+  return {
+    ticket: enrichTicketMetrics(rawTicket),
+    messages,
+    activities,
+    customerHistory: customerHistory.map(enrichTicketMetrics),
+  };
 };
 
 const addReplyToTicket = async (ticketId, payload, user) => {
@@ -444,6 +707,9 @@ const addReplyToTicket = async (ticketId, payload, user) => {
   ) {
     ticket.status = 'open';
     await ticket.save();
+  } else if (user.role !== 'customer' && !isInternalNote && ticket.status === 'open') {
+    ticket.status = 'in_progress';
+    await ticket.save();
   }
 
   await logActivity({
@@ -463,9 +729,211 @@ const addReplyToTicket = async (ticketId, payload, user) => {
   return message;
 };
 
+const updateTicket = async (ticketId, payload, user) => {
+  assertDbReady();
+
+  if (!mongoose.Types.ObjectId.isValid(ticketId)) {
+    throw new ApiError(400, 'Invalid ticket ID format.');
+  }
+
+  const ticket = await Ticket.findById(ticketId);
+  if (!ticket) {
+    throw new ApiError(404, 'Ticket not found.');
+  }
+
+  const changes = [];
+
+  if (payload.status && TICKET_STATUSES.includes(payload.status) && payload.status !== ticket.status) {
+    const oldStatus = ticket.status;
+    ticket.status = payload.status;
+    if (payload.status === 'resolved') {
+      ticket.resolution = ticket.resolution === 'duplicate' ? 'duplicate' : 'fixed';
+    }
+    changes.push(`Status: ${oldStatus} → ${payload.status}`);
+  }
+
+  if (payload.priority !== undefined || payload.priorityLevel !== undefined) {
+    const nextPriority = normalizePriority(
+      payload.priority ?? payload.priorityLevel
+    );
+    if (nextPriority !== ticket.priority) {
+      const oldPriority = ticket.priority;
+      ticket.priority = nextPriority;
+      ticket.priorityLevel = PRIORITY_LEVEL_MAP[nextPriority];
+      ticket.slaDueAt = calculateSlaDueDate(
+        nextPriority,
+        new Date(ticket.createdAt).getTime()
+      );
+      changes.push(
+        `Priority: ${oldPriority.toUpperCase()} → ${ticket.priorityLevel} (${nextPriority.toUpperCase()})`
+      );
+    }
+  }
+
+  if (payload.assignToSelf) {
+    if (mongoose.Types.ObjectId.isValid(user.id)) {
+      ticket.assignedTo = user.id;
+      changes.push(`Assigned to ${user.fullName || user.username}`);
+    }
+  }
+
+  await ticket.save();
+
+  if (changes.length > 0) {
+    await logActivity({
+      ticketId: ticket._id,
+      actor: user.id,
+      actorName: user.fullName || user.username,
+      actorRole: user.role,
+      action: 'TICKET_UPDATED',
+      details: changes.join(' | '),
+    });
+  }
+
+  const updated = await Ticket.findById(ticket._id)
+    .populate(
+      'duplicateOf',
+      'ticketNumber subject status priority priorityLevel createdAt'
+    )
+    .populate('assignedTo', 'fullName username email role')
+    .lean();
+
+  return enrichTicketMetrics(updated);
+};
+
+/**
+ * Jira Stage 3: Link & Merge Duplicate Ticket into Primary Ticket
+ */
+const mergeDuplicateTicket = async (ticketId, payload, user) => {
+  assertDbReady();
+
+  if (!mongoose.Types.ObjectId.isValid(ticketId)) {
+    throw new ApiError(400, 'Invalid ticket ID format.');
+  }
+
+  const duplicateTicket = await Ticket.findById(ticketId);
+  if (!duplicateTicket) {
+    throw new ApiError(404, 'Ticket not found.');
+  }
+
+  const targetId = payload.targetTicketId || duplicateTicket.duplicateOf;
+  if (!targetId || !mongoose.Types.ObjectId.isValid(targetId)) {
+    throw new ApiError(400, 'Please specify a valid primary ticket to merge into.');
+  }
+
+  if (targetId.toString() === duplicateTicket._id.toString()) {
+    throw new ApiError(400, 'Cannot merge a ticket into itself.');
+  }
+
+  const primaryTicket = await Ticket.findById(targetId);
+  if (!primaryTicket) {
+    throw new ApiError(404, 'Primary target ticket not found.');
+  }
+
+  // Close duplicate ticket with Jira-style "duplicate" resolution
+  duplicateTicket.status = 'closed';
+  duplicateTicket.resolution = 'duplicate';
+  duplicateTicket.isPossibleDuplicate = true;
+  duplicateTicket.duplicateOf = primaryTicket._id;
+  await duplicateTicket.save();
+
+  // Notify customer on the closed duplicate ticket
+  await Message.create({
+    ticket: duplicateTicket._id,
+    sender: mongoose.Types.ObjectId.isValid(user.id) ? user.id : null,
+    senderName: user.fullName || user.username,
+    senderRole: user.role,
+    body: `This ticket has been linked and merged as a duplicate of ${primaryTicket.ticketNumber} ("${primaryTicket.subject}"). All further updates and resolution steps will continue on ${primaryTicket.ticketNumber}.`,
+    isInternalNote: false,
+    isAiDraft: false,
+    approvalStatus: 'none',
+  });
+
+  // Append customer's extra details onto the primary ticket as an internal note so nothing is lost
+  await Message.create({
+    ticket: primaryTicket._id,
+    sender: mongoose.Types.ObjectId.isValid(user.id) ? user.id : null,
+    senderName: user.fullName || user.username,
+    senderRole: user.role,
+    body: `[Merged from duplicate ${duplicateTicket.ticketNumber}] Customer reported again: "${duplicateTicket.subject}" — ${duplicateTicket.description}`,
+    isInternalNote: true,
+    isAiDraft: false,
+    approvalStatus: 'none',
+  });
+
+  // Escalate primary ticket if duplicate had higher urgency
+  if (duplicateTicket.priorityLevel < primaryTicket.priorityLevel) {
+    primaryTicket.priority = duplicateTicket.priority;
+    primaryTicket.priorityLevel = duplicateTicket.priorityLevel;
+    await primaryTicket.save();
+  }
+
+  await Promise.all([
+    logActivity({
+      ticketId: duplicateTicket._id,
+      actor: user.id,
+      actorName: user.fullName || user.username,
+      actorRole: user.role,
+      action: 'MERGED_AS_DUPLICATE',
+      details: `Closed and linked as duplicate of ${primaryTicket.ticketNumber}.`,
+    }),
+    logActivity({
+      ticketId: primaryTicket._id,
+      actor: user.id,
+      actorName: user.fullName || user.username,
+      actorRole: user.role,
+      action: 'DUPLICATE_LINKED',
+      details: `Linked duplicate ticket ${duplicateTicket.ticketNumber} into this thread.`,
+    }),
+  ]);
+
+  const populated = await Ticket.findById(duplicateTicket._id)
+    .populate(
+      'duplicateOf',
+      'ticketNumber subject status priority priorityLevel createdAt'
+    )
+    .populate('assignedTo', 'fullName username email role')
+    .lean();
+
+  return enrichTicketMetrics(populated);
+};
+
+const dismissDuplicateFlag = async (ticketId, user) => {
+  assertDbReady();
+
+  const ticket = await Ticket.findById(ticketId);
+  if (!ticket) {
+    throw new ApiError(404, 'Ticket not found.');
+  }
+
+  ticket.isPossibleDuplicate = false;
+  ticket.duplicateOf = null;
+  ticket.duplicateScore = 0;
+  ticket.duplicateReason = '';
+  await ticket.save();
+
+  await logActivity({
+    ticketId: ticket._id,
+    actor: user.id,
+    actorName: user.fullName || user.username,
+    actorRole: user.role,
+    action: 'DUPLICATE_DISMISSED',
+    details: 'Support staff confirmed this is a distinct issue (not a duplicate).',
+  });
+
+  return enrichTicketMetrics(ticket.toObject());
+};
+
 module.exports = {
   createTicket,
   getTickets,
   getTicketById,
   addReplyToTicket,
+  updateTicket,
+  findSimilarBeforeCreate,
+  mergeDuplicateTicket,
+  dismissDuplicateFlag,
+  rankSimilarTickets,
+  enrichTicketMetrics,
+  evaluateUrgencySignals,
 };
