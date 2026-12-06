@@ -1,0 +1,1 @@
+﻿// Workspace Sidebar navigation component

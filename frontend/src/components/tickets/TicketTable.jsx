@@ -1,0 +1,1 @@
+﻿// Ticket inbox table component
