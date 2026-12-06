@@ -1,6 +1,7 @@
 const express = require('express');
 const { isDbConnected } = require('../config/db');
 const authRoutes = require('./auth.routes');
+const ticketRoutes = require('./ticket.routes');
 
 const router = express.Router();
 
@@ -14,5 +15,6 @@ router.get('/health', (req, res) => {
 });
 
 router.use('/auth', authRoutes);
+router.use('/tickets', ticketRoutes);
 
 module.exports = router;
