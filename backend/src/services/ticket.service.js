@@ -11,6 +11,7 @@ const { Message } = require('../models/Message.model');
 const { AgentContext } = require('../models/AgentContext.model');
 const { logActivity, getTicketActivities } = require('./activity.service');
 const kbService = require('./kb.service');
+const incidentService = require('./incident.service');
 const { isDbConnected } = require('../config/db');
 const { generateEmbedding } = require('../utils/embedding');
 const ApiError = require('../utils/ApiError');
@@ -325,7 +326,7 @@ const findSimilarBeforeCreate = async (query = {}, user) => {
       ? { customer: user.id, status: { $ne: 'closed' } }
       : { status: { $ne: 'closed' } };
 
-  const [candidates, suggestedArticles] = await Promise.all([
+  const [candidates, suggestedArticles, activeIncident] = await Promise.all([
     Ticket.find(candidateFilter)
       .sort({ createdAt: -1 })
       .limit(25)
@@ -334,6 +335,7 @@ const findSimilarBeforeCreate = async (query = {}, user) => {
       )
       .lean(),
     kbService.searchRelevantArticles(`${subject} ${description}`, category, 3),
+    incidentService.findActiveIncidentMatch(subject, description),
   ]);
 
   const ranked = rankSimilarTickets(candidates, subject, description, category).slice(0, 3);
@@ -361,6 +363,7 @@ const findSimilarBeforeCreate = async (query = {}, user) => {
       relevanceScore: a.relevanceScore,
     })),
     urgencyAdvice,
+    activeIncident,
   };
 };
 
@@ -621,6 +624,17 @@ const getTickets = async (query = {}, user) => {
     .lean();
 
   let tickets = rawTickets.map(enrichTicketMetrics);
+
+  // In Priority Queue mode, always keep ACTIVE tickets above Resolved/Closed tickets
+  if (query.sort !== 'newest') {
+    tickets.sort((a, b) => {
+      const aClosed = a.status === 'resolved' || a.status === 'closed' ? 1 : 0;
+      const bClosed = b.status === 'resolved' || b.status === 'closed' ? 1 : 0;
+      if (aClosed !== bClosed) return aClosed - bClosed;
+      if (a.priorityLevel !== b.priorityLevel) return a.priorityLevel - b.priorityLevel;
+      return new Date(a.slaDueAt) - new Date(b.slaDueAt);
+    });
+  }
 
   if (query.sla === 'at_risk') {
     tickets = tickets.filter(

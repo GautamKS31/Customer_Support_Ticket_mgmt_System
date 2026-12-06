@@ -157,6 +157,13 @@ const ticketSchema = new mongoose.Schema(
         ref: 'Ticket',
       },
     ],
+    // Linked Major Incident / Problem Ticket (cross-customer outage without merging private threads)
+    incident: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Incident',
+      default: null,
+      index: true,
+    },
     aiSummary: {
       type: String,
       default: '',

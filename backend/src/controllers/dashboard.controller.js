@@ -3,18 +3,24 @@ const ApiResponse = require('../utils/ApiResponse');
 const { Ticket } = require('../models/Ticket.model');
 const { Message } = require('../models/Message.model');
 const { KnowledgeArticle } = require('../models/KnowledgeArticle.model');
+const { Incident } = require('../models/Incident.model');
 const { enrichTicketMetrics } = require('../services/ticket.service');
+const incidentService = require('../services/incident.service');
 
 const getDashboardStats = asyncHandler(async (req, res) => {
-  const [rawTickets, pendingDraftCount, kbCount] = await Promise.all([
-    Ticket.find({})
-      .populate('duplicateOf', 'ticketNumber subject')
-      .populate('assignedTo', 'fullName username')
-      .sort({ priorityLevel: 1, slaDueAt: 1 })
-      .lean(),
-    Message.countDocuments({ isAiDraft: true, approvalStatus: 'pending' }),
-    KnowledgeArticle.countDocuments(),
-  ]);
+  const [rawTickets, pendingDraftCount, kbCount, activeIncidentsCount, detectedClusters] =
+    await Promise.all([
+      Ticket.find({})
+        .select('-embedding')
+        .populate('duplicateOf', 'ticketNumber subject')
+        .populate('assignedTo', 'fullName username')
+        .sort({ priorityLevel: 1, slaDueAt: 1 })
+        .lean(),
+      Message.countDocuments({ isAiDraft: true, approvalStatus: 'pending' }),
+      KnowledgeArticle.countDocuments(),
+      Incident.countDocuments({ status: { $ne: 'resolved' } }),
+      incidentService.detectCrossCustomerClusters(),
+    ]);
 
   const tickets = rawTickets.map(enrichTicketMetrics);
   const activeTickets = tickets.filter(
@@ -60,6 +66,8 @@ const getDashboardStats = asyncHandler(async (req, res) => {
       (t) => t.status === 'resolved' || t.status === 'closed'
     ).length,
     knowledgeArticles: kbCount,
+    activeIncidents: activeIncidentsCount,
+    detectedIncidentClusters: detectedClusters.length,
     duplicateRatePct: tickets.length
       ? Math.round(
           (tickets.filter((t) => t.isPossibleDuplicate).length / tickets.length) *

@@ -1,6 +1,7 @@
 const asyncHandler = require('../utils/asyncHandler');
 const ApiResponse = require('../utils/ApiResponse');
 const ticketService = require('../services/ticket.service');
+const incidentService = require('../services/incident.service');
 const supportAgent = require('../agents/supportAgent');
 
 const findSimilar = asyncHandler(async (req, res) => {
@@ -13,16 +14,17 @@ const findSimilar = asyncHandler(async (req, res) => {
 const createTicket = asyncHandler(async (req, res) => {
   let ticket = await ticketService.createTicket(req.body, req.user);
 
-  // Auto-Trigger the 5-Agent Deterministic Pipeline immediately on ticket intake!
-  // Customer still never sees the unapproved AI draft (locked behind Human Approval Gate).
+  // 1. Auto-Trigger 5-Agent Deterministic Pipeline immediately on ticket intake
+  // 2. Auto-Check Cross-Customer Incident / Regression Spike (real-time P1 escalation!)
   try {
     await supportAgent.runSupportAgentOnTicket(ticket._id, req.user);
+    await incidentService.checkAndHandleIncidentOnTicketArrival(ticket._id);
     const refreshed = await ticketService.getTicketById(ticket._id, req.user);
     if (refreshed?.ticket) {
       ticket = refreshed.ticket;
     }
   } catch (aiErr) {
-    console.warn('Auto-triage skipped on ticket creation:', aiErr.message);
+    console.warn('Auto-triage/incident check skipped on ticket creation:', aiErr.message);
   }
 
   res

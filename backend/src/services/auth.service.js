@@ -7,16 +7,38 @@ const { isDbConnected } = require('../config/db');
 const { User, USER_ROLES } = require('../models/User.model');
 const ApiError = require('../utils/ApiError');
 
-// Hardcoded default reviewer Admin credentials as requested
-const DEFAULT_ADMIN = Object.freeze({
-  id: 'default-admin-001',
-  fullName: 'System Admin',
-  username: 'Admin@123',
-  email: 'admin@supportdesk.local',
-  password: 'Admin@123',
-  role: 'manager',
-  isDefaultAdmin: true,
-});
+// Hardcoded default reviewer demo accounts for all 3 roles as requested
+const DEFAULT_DEMO_ACCOUNTS = Object.freeze([
+  {
+    id: 'default-admin-001',
+    fullName: 'System Admin',
+    username: 'Admin@123',
+    email: 'admin@supportdesk.local',
+    password: 'Admin@123',
+    role: 'manager',
+    isDefaultAdmin: true,
+  },
+  {
+    id: 'default-agent-001',
+    fullName: 'Support Agent',
+    username: 'Agent@123',
+    email: 'agent@supportdesk.local',
+    password: 'Agent@123',
+    role: 'support_agent',
+    isDefaultAdmin: false,
+  },
+  {
+    id: 'default-customer-001',
+    fullName: 'Demo Customer',
+    username: 'Customer@123',
+    email: 'customer@supportdesk.local',
+    password: 'Customer@123',
+    role: 'customer',
+    isDefaultAdmin: false,
+  },
+]);
+
+const DEFAULT_ADMIN = DEFAULT_DEMO_ACCOUNTS[0];
 
 // Fallback in-memory stores used only when MongoDB is offline
 const memoryUsers = [];
@@ -121,22 +143,27 @@ const issueTokenPair = async (user, fixedRefreshExpiresAt = null) => {
 const ensureDefaultAdminInDb = async () => {
   if (!isDbConnected()) return;
 
-  try {
-    const existing = await User.findOne({ username: DEFAULT_ADMIN.username });
-    if (!existing) {
-      await User.create({
-        fullName: DEFAULT_ADMIN.fullName,
-        username: DEFAULT_ADMIN.username,
-        email: DEFAULT_ADMIN.email,
-        password: DEFAULT_ADMIN.password,
-        role: DEFAULT_ADMIN.role,
-      });
-      console.log(
-        `Seeded default admin account (${DEFAULT_ADMIN.username}) in MongoDB`
+  for (const acct of DEFAULT_DEMO_ACCOUNTS) {
+    try {
+      const existing = await User.findOne({ username: acct.username });
+      if (!existing) {
+        await User.create({
+          fullName: acct.fullName,
+          username: acct.username,
+          email: acct.email,
+          password: acct.password,
+          role: acct.role,
+        });
+        console.log(
+          `Seeded default ${acct.role} account (${acct.username}) in MongoDB`
+        );
+      }
+    } catch (error) {
+      console.warn(
+        `Could not seed default ${acct.username} in MongoDB:`,
+        error.message
       );
     }
-  } catch (error) {
-    console.warn('Could not seed default admin in MongoDB:', error.message);
   }
 };
 
@@ -164,13 +191,15 @@ const registerUser = async ({
 
   const assignedRole = USER_ROLES.includes(role) ? role : 'customer';
 
-  if (
-    trimmedUsername.toLowerCase() === DEFAULT_ADMIN.username.toLowerCase() ||
-    normalizedEmail === DEFAULT_ADMIN.email
-  ) {
+  const isReserved = DEFAULT_DEMO_ACCOUNTS.some(
+    (a) =>
+      trimmedUsername.toLowerCase() === a.username.toLowerCase() ||
+      normalizedEmail === a.email
+  );
+  if (isReserved) {
     throw new ApiError(
       409,
-      'This username or email is reserved for the default admin account.'
+      'This username or email is reserved for a default demo account.'
     );
   }
 
@@ -238,24 +267,33 @@ const loginUser = async ({ identifier, username, email, password }) => {
     throw new ApiError(400, 'Username/email and password are required.');
   }
 
-  // 1. Check hardcoded default Admin credentials (Admin@123 / Admin@123)
-  if (
-    (loginKey === DEFAULT_ADMIN.username ||
-      loginKey.toLowerCase() === DEFAULT_ADMIN.email) &&
-    password === DEFAULT_ADMIN.password
-  ) {
-    let adminUser = sanitizeUser(DEFAULT_ADMIN);
+  // 1. Check hardcoded default reviewer demo accounts (Admin@123, Agent@123, Customer@123)
+  const matchedDemo = DEFAULT_DEMO_ACCOUNTS.find(
+    (acct) =>
+      (loginKey === acct.username || loginKey.toLowerCase() === acct.email) &&
+      password === acct.password
+  );
+
+  if (matchedDemo) {
+    let demoUser = sanitizeUser(matchedDemo);
 
     if (isDbConnected()) {
-      const dbAdmin = await User.findOne({ username: DEFAULT_ADMIN.username });
-      if (dbAdmin) {
-        adminUser = sanitizeUser(dbAdmin);
+      let dbUser = await User.findOne({ username: matchedDemo.username });
+      if (!dbUser) {
+        dbUser = await User.create({
+          fullName: matchedDemo.fullName,
+          username: matchedDemo.username,
+          email: matchedDemo.email,
+          password: matchedDemo.password,
+          role: matchedDemo.role,
+        });
       }
+      demoUser = sanitizeUser(dbUser);
     }
 
-    const tokens = await issueTokenPair(adminUser);
+    const tokens = await issueTokenPair(demoUser);
     return {
-      user: adminUser,
+      user: demoUser,
       ...tokens,
       storageMode: isDbConnected() ? 'mongodb' : 'memory-fallback',
     };
@@ -394,8 +432,9 @@ const logoutUser = async (userId) => {
 };
 
 const getUserById = async (userId) => {
-  if (userId === DEFAULT_ADMIN.id) {
-    return sanitizeUser(DEFAULT_ADMIN);
+  const demoMatch = DEFAULT_DEMO_ACCOUNTS.find((a) => a.id === userId);
+  if (demoMatch) {
+    return sanitizeUser(demoMatch);
   }
 
   if (isDbConnected() && mongoose.Types.ObjectId.isValid(userId)) {

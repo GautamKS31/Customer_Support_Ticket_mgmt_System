@@ -5,6 +5,7 @@ const ticketRoutes = require('./ticket.routes');
 const kbRoutes = require('./kb.routes');
 const dashboardRoutes = require('./dashboard.routes');
 const aiRoutes = require('./ai.routes');
+const incidentRoutes = require('./incident.routes');
 
 const router = express.Router();
 
@@ -22,5 +23,6 @@ router.use('/tickets', ticketRoutes);
 router.use('/kb', kbRoutes);
 router.use('/dashboard', dashboardRoutes);
 router.use('/ai', aiRoutes);
+router.use('/incidents', incidentRoutes);
 
 module.exports = router;
