@@ -108,6 +108,31 @@ const DashboardPage = () => {
         </div>
       </div>
 
+      {/* Major Incident Spike Banner (if cross-customer outage detected or active) */}
+      {(kpis.detectedIncidentClusters > 0 || kpis.activeIncidents > 0) && (
+        <div className="incident-alert-banner">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <Flame size={18} color="#dc2626" />
+            <span>
+              <strong>Major Incident Alert:</strong>{' '}
+              {kpis.detectedIncidentClusters > 0
+                ? `${kpis.detectedIncidentClusters} cross-customer outage spike(s) detected`
+                : ''}
+              {kpis.detectedIncidentClusters > 0 && kpis.activeIncidents > 0
+                ? ' & '
+                : ''}
+              {kpis.activeIncidents > 0
+                ? `${kpis.activeIncidents} active master incident(s) in progress`
+                : ''}
+              . Link &amp; bulk-resolve affected customers in 1 click.
+            </span>
+          </div>
+          <Link to="/incidents" className="btn-merge-duplicate">
+            Open Major Incidents →
+          </Link>
+        </div>
+      )}
+
       {/* Live Operations KPIs */}
       <div className="kpi-grid">
         <div className="kpi-card">

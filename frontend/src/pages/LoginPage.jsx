@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
-import { DEMO_ADMIN_CREDENTIALS, USER_ROLES } from '../utils/constants';
+import { DEMO_ROLE_CREDENTIALS, USER_ROLES } from '../utils/constants';
 
 const LoginPage = () => {
   const [mode, setMode] = useState('login'); // 'login' | 'register'
@@ -51,13 +51,13 @@ const LoginPage = () => {
     }
   }, [isAuthenticated, user, navigate]);
 
-  const handleFillAdminCredentials = () => {
+  const handleFillDemoCredentials = (demo) => {
     setError('');
     setLoginForm({
-      identifier: DEMO_ADMIN_CREDENTIALS.username,
-      password: DEMO_ADMIN_CREDENTIALS.password,
+      identifier: demo.username,
+      password: demo.password,
     });
-    showToast('Default Admin credentials filled in!', 'info');
+    showToast(`${demo.label} credentials filled in!`, 'info');
   };
 
   const handleLoginSubmit = async (e) => {
@@ -229,30 +229,33 @@ const LoginPage = () => {
                 <p>Sign in with your username or email to access the workspace.</p>
               </div>
 
-              {/* Hardcoded Default Reviewer Admin Credentials Box */}
+              {/* Hardcoded Default Reviewer Credentials Box (All 3 Roles) */}
               <div className="demo-creds-box">
                 <div className="demo-creds-top">
                   <span className="demo-creds-title">
                     <KeyRound size={14} />
-                    Review Team Admin Credentials
+                    Review Team Demo Credentials
                   </span>
-                  <button
-                    type="button"
-                    className="demo-fill-btn"
-                    onClick={handleFillAdminCredentials}
-                  >
-                    Auto-Fill
-                  </button>
                 </div>
-                <div className="demo-creds-grid">
-                  <div>
-                    Username:
-                    <code>{DEMO_ADMIN_CREDENTIALS.username}</code>
-                  </div>
-                  <div>
-                    Password:
-                    <code>{DEMO_ADMIN_CREDENTIALS.password}</code>
-                  </div>
+                <div className="demo-roles-list">
+                  {DEMO_ROLE_CREDENTIALS.map((demo) => (
+                    <div key={demo.role} className="demo-role-row">
+                      <div className="demo-role-info">
+                        <strong>{demo.label}</strong>
+                        <span>
+                          <code>{demo.username}</code> /{' '}
+                          <code>{demo.password}</code>
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="demo-fill-btn"
+                        onClick={() => handleFillDemoCredentials(demo)}
+                      >
+                        Auto-Fill
+                      </button>
+                    </div>
+                  ))}
                 </div>
               </div>
 

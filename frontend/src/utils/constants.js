@@ -19,11 +19,32 @@ export const ROLE_LABELS = {
   manager: 'Manager / Admin',
 };
 
-// Hardcoded reviewer demo credentials displayed on Login page
+// Hardcoded reviewer demo credentials displayed on Login page for all 3 roles
 export const DEMO_ADMIN_CREDENTIALS = {
   username: 'Admin@123',
   password: 'Admin@123',
 };
+
+export const DEMO_ROLE_CREDENTIALS = [
+  {
+    role: 'manager',
+    label: 'Manager / Admin',
+    username: 'Admin@123',
+    password: 'Admin@123',
+  },
+  {
+    role: 'support_agent',
+    label: 'Support Agent',
+    username: 'Agent@123',
+    password: 'Agent@123',
+  },
+  {
+    role: 'customer',
+    label: 'Customer',
+    username: 'Customer@123',
+    password: 'Customer@123',
+  },
+];
 
 // ITSM Numeric Priority Ranking: 1 -> Urgent, 2 -> High, 3 -> Medium, 4 -> Low
 export const TICKET_PRIORITIES = [

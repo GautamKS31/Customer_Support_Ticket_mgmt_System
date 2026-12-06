@@ -6,6 +6,7 @@ import {
   Headphones,
   LogOut,
   ShieldCheck,
+  Flame,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { ROLE_LABELS, USER_ROLES } from '../../utils/constants';
@@ -24,6 +25,12 @@ const Sidebar = () => {
       label: 'Ticket Inbox',
       to: '/tickets',
       icon: Ticket,
+      roles: [USER_ROLES.MANAGER, USER_ROLES.SUPPORT_AGENT],
+    },
+    {
+      label: 'Major Incidents',
+      to: '/incidents',
+      icon: Flame,
       roles: [USER_ROLES.MANAGER, USER_ROLES.SUPPORT_AGENT],
     },
     {

@@ -5,6 +5,7 @@ import LoginPage from '../pages/LoginPage';
 import DashboardPage from '../pages/DashboardPage';
 import TicketsPage from '../pages/TicketsPage';
 import TicketDetailPage from '../pages/TicketDetailPage';
+import IncidentsPage from '../pages/IncidentsPage';
 import KnowledgeBasePage from '../pages/KnowledgeBasePage';
 import CustomerPortalPage from '../pages/CustomerPortalPage';
 import NotFoundPage from '../pages/NotFoundPage';
@@ -48,6 +49,16 @@ const AppRoutes = () => (
             allowedRoles={[USER_ROLES.MANAGER, USER_ROLES.SUPPORT_AGENT]}
           >
             <TicketDetailPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/incidents"
+        element={
+          <ProtectedRoute
+            allowedRoles={[USER_ROLES.MANAGER, USER_ROLES.SUPPORT_AGENT]}
+          >
+            <IncidentsPage />
           </ProtectedRoute>
         }
       />

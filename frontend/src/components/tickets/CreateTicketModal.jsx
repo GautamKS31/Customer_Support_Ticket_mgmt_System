@@ -42,6 +42,7 @@ const CreateTicketModal = ({
     similarTickets: [],
     suggestedArticles: [],
     urgencyAdvice: null,
+    activeIncident: null,
   });
 
   const { showToast } = useToast();
@@ -77,6 +78,7 @@ const CreateTicketModal = ({
           similarTickets: res.data?.similarTickets || [],
           suggestedArticles: res.data?.suggestedArticles || [],
           urgencyAdvice: res.data?.urgencyAdvice || null,
+          activeIncident: res.data?.activeIncident || null,
         });
       } catch {
         // Silent fail so typing experience is never disrupted
@@ -230,14 +232,34 @@ const CreateTicketModal = ({
           />
         </div>
 
-        {/* Jira Stage 1 Live Duplicate Deflection Panel */}
+        {/* Jira Stage 1 Live Duplicate & Known Outage Deflection Panel */}
         {(checkingSimilar ||
+          deflection.activeIncident ||
           deflection.similarTickets.length > 0 ||
           deflection.suggestedArticles.length > 0) && (
           <div className="deflection-box">
             {checkingSimilar && (
               <div className="deflection-checking">
-                Checking your ticket history &amp; help articles...
+                Checking your ticket history, active outages &amp; help articles...
+              </div>
+            )}
+
+            {deflection.activeIncident && (
+              <div className="incident-customer-notice">
+                <AlertTriangle size={15} color="#dc2626" style={{ flexShrink: 0, marginTop: '2px' }} />
+                <div>
+                  <strong>
+                    Known Active Incident ({deflection.activeIncident.incidentNumber}):{' '}
+                    {deflection.activeIncident.title}
+                  </strong>
+                  <p>
+                    Our engineering team is already actively fixing this issue
+                    affecting {deflection.activeIncident.affectedCustomersCount}{' '}
+                    customers (status: {deflection.activeIncident.status}). You
+                    can still submit to receive an automatic notification when
+                    fixed.
+                  </p>
+                </div>
               </div>
             )}
 

@@ -6,6 +6,7 @@ import { useAuth } from '../../context/AuthContext';
 const PAGE_TITLES = {
   '/dashboard': 'Support Dashboard',
   '/tickets': 'Ticket Inbox',
+  '/incidents': 'Major Incidents',
   '/knowledge-base': 'Knowledge Base',
   '/portal': 'Customer Support Portal',
 };
