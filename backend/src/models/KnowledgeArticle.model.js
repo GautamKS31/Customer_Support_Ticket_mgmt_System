@@ -46,6 +46,15 @@ const knowledgeArticleSchema = new mongoose.Schema(
       type: String,
       default: 'Support Operations',
     },
+    // Vector embedding stored directly inside MongoDB Atlas for RAG knowledge search
+    embedding: {
+      type: [Number],
+      default: [],
+    },
+    embeddingProvider: {
+      type: String,
+      default: '',
+    },
   },
   {
     timestamps: true,

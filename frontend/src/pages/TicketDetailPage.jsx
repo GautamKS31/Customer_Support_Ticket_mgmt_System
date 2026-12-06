@@ -180,7 +180,13 @@ const TicketDetailPage = () => {
     );
   }
 
-  const { ticket, messages = [], activities = [], customerHistory = [] } = data;
+  const {
+    ticket,
+    messages = [],
+    activities = [],
+    customerHistory = [],
+    agentContext = null,
+  } = data;
   const pendingDraft = messages.find(
     (m) => m.isAiDraft && m.approvalStatus === 'pending'
   );
@@ -254,6 +260,7 @@ const TicketDetailPage = () => {
           {/* Agentic AI Support Assistant & Human-in-the-Loop Draft Approval */}
           <AiDraftApprovalBox
             ticket={ticket}
+            agentContext={agentContext}
             pendingDraft={pendingDraft}
             busy={busyAction}
             onRunTriage={handleRunAiTriage}

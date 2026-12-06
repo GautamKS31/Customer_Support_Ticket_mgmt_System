@@ -8,9 +8,11 @@ const {
   TICKET_STATUSES,
 } = require('../models/Ticket.model');
 const { Message } = require('../models/Message.model');
+const { AgentContext } = require('../models/AgentContext.model');
 const { logActivity, getTicketActivities } = require('./activity.service');
 const kbService = require('./kb.service');
 const { isDbConnected } = require('../config/db');
+const { generateEmbedding } = require('../utils/embedding');
 const ApiError = require('../utils/ApiError');
 
 // SLA time-boxing hours mapped to ITSM priority levels (1=Urgent .. 4=Low)
@@ -115,7 +117,7 @@ const calculateSlaDueDate = (priority, fromTime = Date.now()) => {
 const enrichTicketMetrics = (ticket) => {
   if (!ticket) return ticket;
   const priorityLevel =
-    ticket.priorityLevel || PRIORITY_LEVEL_MAP[ticket.priority] || 3;
+    PRIORITY_LEVEL_MAP[ticket.priority] || ticket.priorityLevel || 3;
   const isClosed = ticket.status === 'resolved' || ticket.status === 'closed';
   const totalSlaMs = (SLA_HOURS_BY_PRIORITY[ticket.priority] || 24) * 3600 * 1000;
   const remainingMs = ticket.slaDueAt
@@ -432,6 +434,9 @@ const createTicket = async (payload, user) => {
 
   const ticketNumber = await generateTicketNumber();
   const slaDueAt = calculateSlaDueDate(priority);
+  const { embedding, provider: embeddingProvider } = await generateEmbedding(
+    `${subject} ${category} ${description}`
+  );
 
   const ticket = await Ticket.create({
     ticketNumber,
@@ -448,6 +453,8 @@ const createTicket = async (payload, user) => {
     customerName: user.fullName || user.username,
     customerEmail: user.email,
     slaDueAt,
+    embedding,
+    embeddingProvider,
     isPossibleDuplicate: Boolean(duplicateMatch),
     duplicateOf: duplicateMatch ? duplicateMatch.ticket._id : null,
     duplicateScore: duplicateMatch ? duplicateMatch.score : 0,
@@ -497,6 +504,7 @@ const createTicket = async (payload, user) => {
   }
 
   const populated = await Ticket.findById(ticket._id)
+    .select('-embedding')
     .populate(
       'duplicateOf',
       'ticketNumber subject status priority priorityLevel createdAt'
@@ -564,6 +572,7 @@ const getTickets = async (query = {}, user) => {
       : { priorityLevel: 1, slaDueAt: 1, createdAt: -1 };
 
   const rawTickets = await Ticket.find(filter)
+    .select('-embedding')
     .populate(
       'duplicateOf',
       'ticketNumber subject status priority priorityLevel createdAt'
@@ -618,6 +627,7 @@ const getTicketById = async (ticketId, user) => {
   }
 
   const rawTicket = await Ticket.findById(ticketId)
+    .select('-embedding')
     .populate(
       'duplicateOf',
       'ticketNumber subject status priority priorityLevel createdAt'
@@ -642,7 +652,7 @@ const getTicketById = async (ticketId, user) => {
     messageFilter.approvalStatus = { $in: ['none', 'approved'] };
   }
 
-  const [messages, activities, customerHistory] = await Promise.all([
+  const [messages, activities, customerHistory, agentContext] = await Promise.all([
     Message.find(messageFilter).sort({ createdAt: 1 }).lean(),
     getTicketActivities(rawTicket._id),
     Ticket.find({
@@ -653,6 +663,9 @@ const getTicketById = async (ticketId, user) => {
       .limit(8)
       .select('ticketNumber subject status priority priorityLevel category createdAt')
       .lean(),
+    user.role !== 'customer'
+      ? AgentContext.findOne({ ticket: rawTicket._id }).lean()
+      : Promise.resolve(null),
   ]);
 
   return {
@@ -660,6 +673,7 @@ const getTicketById = async (ticketId, user) => {
     messages,
     activities,
     customerHistory: customerHistory.map(enrichTicketMetrics),
+    agentContext,
   };
 };
 

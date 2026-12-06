@@ -175,6 +175,15 @@ const ticketSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    // Vector embedding stored directly inside MongoDB Atlas for RAG duplicate search
+    embedding: {
+      type: [Number],
+      default: [],
+    },
+    embeddingProvider: {
+      type: String,
+      default: '',
+    },
   },
   {
     timestamps: true,

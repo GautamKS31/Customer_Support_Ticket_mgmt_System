@@ -60,8 +60,22 @@ const bulkTriageQueue = asyncHandler(async (req, res) => {
     );
 });
 
+const getContext = asyncHandler(async (req, res) => {
+  const context = await supportAgent.getTicketAgentContext(req.params.id);
+  res
+    .status(200)
+    .json(
+      new ApiResponse(
+        200,
+        { agentContext: context },
+        'Persisted global agent context retrieved'
+      )
+    );
+});
+
 module.exports = {
   triageTicket,
+  getContext,
   approveDraft,
   rejectDraft,
   bulkTriageQueue,

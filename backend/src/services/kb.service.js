@@ -1,5 +1,6 @@
 const { KnowledgeArticle } = require('../models/KnowledgeArticle.model');
 const { isDbConnected } = require('../config/db');
+const { generateEmbedding, cosineSimilarity } = require('../utils/embedding');
 const ApiError = require('../utils/ApiError');
 
 const DEFAULT_KB_ARTICLES = [
@@ -7,7 +8,16 @@ const DEFAULT_KB_ARTICLES = [
     articleCode: 'KB-101',
     title: 'Troubleshooting Recurring Login & 401 Session Errors',
     category: 'Login & Access',
-    tags: ['login', '401', 'session', 'otp', 'signin', 'authentication', 'token', 'password'],
+    tags: [
+      'login',
+      '401',
+      'session',
+      'otp',
+      'signin',
+      'authentication',
+      'token',
+      'password',
+    ],
     summary:
       'Step-by-step fix for customers experiencing repeated 401 unauthorized loops or expired sessions during login.',
     content:
@@ -40,7 +50,15 @@ const DEFAULT_KB_ARTICLES = [
     articleCode: 'KB-103',
     title: 'Resolving Form Submission & File Upload Errors',
     category: 'Submission Error',
-    tags: ['submission', 'submit', 'form', 'upload', 'timeout', 'error', 'validation'],
+    tags: [
+      'submission',
+      'submit',
+      'form',
+      'upload',
+      'timeout',
+      'error',
+      'validation',
+    ],
     summary:
       'Fixes for unexpected submission errors, stuck submit buttons, and payload timeout failures.',
     content:
@@ -56,7 +74,15 @@ const DEFAULT_KB_ARTICLES = [
     articleCode: 'KB-104',
     title: 'Billing Failures, Duplicate Charges & Invoice Downloads',
     category: 'Billing',
-    tags: ['billing', 'payment', 'invoice', 'charge', 'card', 'refund', 'subscription'],
+    tags: [
+      'billing',
+      'payment',
+      'invoice',
+      'charge',
+      'card',
+      'refund',
+      'subscription',
+    ],
     summary:
       'Guide for resolving failed card renewals, pending duplicate authorization holds, and PDF invoice access.',
     content:
@@ -72,7 +98,16 @@ const DEFAULT_KB_ARTICLES = [
     articleCode: 'KB-105',
     title: 'Diagnosing Application Crashes & Blank Screen Issues',
     category: 'Bug / Crash',
-    tags: ['crash', 'blank', 'freeze', 'slow', 'bug', '500', 'error', 'browser'],
+    tags: [
+      'crash',
+      'blank',
+      'freeze',
+      'slow',
+      'bug',
+      '500',
+      'error',
+      'browser',
+    ],
     summary:
       'Rapid triage checklist for 500 server errors, frozen dashboards, and browser extension conflicts.',
     content:
@@ -86,16 +121,55 @@ const DEFAULT_KB_ARTICLES = [
   },
 ];
 
+const buildArticleEmbedText = (article) =>
+  `${article.title} ${article.category} ${article.summary} ${article.content} ${(
+    article.tags || []
+  ).join(' ')} ${(article.resolutionSteps || []).join(' ')}`;
+
 const seedDefaultKnowledgeArticles = async () => {
   if (!isDbConnected()) return;
   try {
     const count = await KnowledgeArticle.countDocuments();
     if (count === 0) {
-      await KnowledgeArticle.insertMany(DEFAULT_KB_ARTICLES);
-      console.log(`Seeded ${DEFAULT_KB_ARTICLES.length} Knowledge Base help articles in MongoDB`);
+      const docsWithEmbeddings = [];
+      for (const art of DEFAULT_KB_ARTICLES) {
+        const { embedding, provider } = await generateEmbedding(
+          buildArticleEmbedText(art)
+        );
+        docsWithEmbeddings.push({
+          ...art,
+          embedding,
+          embeddingProvider: provider,
+        });
+      }
+      await KnowledgeArticle.insertMany(docsWithEmbeddings);
+      console.log(
+        `Seeded ${docsWithEmbeddings.length} Knowledge Base articles with RAG vector embeddings in MongoDB`
+      );
+      return;
+    }
+
+    // Backfill vector embeddings for any existing KB articles that were seeded earlier
+    const missingEmbeddings = await KnowledgeArticle.find({
+      $or: [{ embedding: { $exists: false } }, { embedding: { $size: 0 } }],
+    });
+
+    for (const art of missingEmbeddings) {
+      const { embedding, provider } = await generateEmbedding(
+        buildArticleEmbedText(art)
+      );
+      art.embedding = embedding;
+      art.embeddingProvider = provider;
+      await art.save();
+    }
+
+    if (missingEmbeddings.length > 0) {
+      console.log(
+        `Backfilled RAG vector embeddings for ${missingEmbeddings.length} Knowledge Base articles`
+      );
     }
   } catch (error) {
-    console.warn('Could not seed Knowledge Base articles:', error.message);
+    console.warn('Could not seed/embed Knowledge Base articles:', error.message);
   }
 };
 
@@ -121,7 +195,10 @@ const listArticles = async (query = {}) => {
     ];
   }
 
-  return KnowledgeArticle.find(filter).sort({ createdAt: -1 }).lean();
+  return KnowledgeArticle.find(filter)
+    .select('-embedding')
+    .sort({ createdAt: -1 })
+    .lean();
 };
 
 const createArticle = async (payload, user) => {
@@ -142,8 +219,8 @@ const createArticle = async (payload, user) => {
   }
 
   const count = await KnowledgeArticle.countDocuments();
-  let nextCode = `KB-${101 + count}`;
   let idx = 101 + count;
+  let nextCode = `KB-${idx}`;
   while (await KnowledgeArticle.exists({ articleCode: nextCode })) {
     idx += 1;
     nextCode = `KB-${idx}`;
@@ -163,7 +240,7 @@ const createArticle = async (payload, user) => {
         .map((s) => s.trim())
         .filter(Boolean);
 
-  return KnowledgeArticle.create({
+  const articleData = {
     articleCode: nextCode,
     title,
     category,
@@ -172,33 +249,76 @@ const createArticle = async (payload, user) => {
     content,
     resolutionSteps,
     createdBy: user?.fullName || user?.username || 'Support Staff',
+  };
+
+  const { embedding, provider } = await generateEmbedding(
+    buildArticleEmbedText(articleData)
+  );
+
+  const created = await KnowledgeArticle.create({
+    ...articleData,
+    embedding,
+    embeddingProvider: provider,
   });
+
+  const obj = created.toObject();
+  delete obj.embedding;
+  return obj;
 };
 
-const searchRelevantArticles = async (textQuery = '', category = '', limit = 3) => {
+/**
+ * Hybrid Vector RAG Search over MongoDB `knowledgearticles`:
+ * 60% Vector Cosine Similarity + 40% Lexical/Category/Tag Match
+ */
+const searchRelevantArticles = async (
+  textQuery = '',
+  category = '',
+  limit = 3,
+  precomputedEmbedding = null
+) => {
   if (!isDbConnected()) return [];
 
   const articles = await KnowledgeArticle.find({}).lean();
   if (!articles.length) return [];
+
+  let queryVec = precomputedEmbedding;
+  let embeddingProvider = 'precomputed';
+  if (!Array.isArray(queryVec) || queryVec.length === 0) {
+    const generated = await generateEmbedding(`${textQuery} ${category}`);
+    queryVec = generated.embedding;
+    embeddingProvider = generated.provider;
+  }
 
   const words = textQuery
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, ' ')
     .split(/\s+/)
     .filter((w) => w.length >= 3);
-
   const uniqueWords = [...new Set(words)];
-  const scored = articles.map((article) => {
-    const haystack = `${article.title} ${article.summary} ${article.content} ${(article.tags || []).join(' ')}`.toLowerCase();
-    let score = 0;
 
+  const scored = [];
+  for (const article of articles) {
+    let artVec = article.embedding;
+    if (!Array.isArray(artVec) || artVec.length !== queryVec.length) {
+      const gen = await generateEmbedding(buildArticleEmbedText(article));
+      artVec = gen.embedding;
+    }
+
+    const vecSim = cosineSimilarity(queryVec, artVec);
+    const vectorScorePct = Math.round(vecSim * 100);
+
+    const haystack = `${article.title} ${article.summary} ${article.content} ${(
+      article.tags || []
+    ).join(' ')}`.toLowerCase();
+
+    let lexicalPoints = 0;
     for (const w of uniqueWords) {
       if ((article.tags || []).includes(w)) {
-        score += 22;
+        lexicalPoints += 24;
       } else if (article.title.toLowerCase().includes(w)) {
-        score += 18;
+        lexicalPoints += 18;
       } else if (haystack.includes(w)) {
-        score += 10;
+        lexicalPoints += 10;
       }
     }
 
@@ -206,17 +326,26 @@ const searchRelevantArticles = async (textQuery = '', category = '', limit = 3) 
       category &&
       article.category.toLowerCase() === category.toLowerCase()
     ) {
-      score += 20;
+      lexicalPoints += 20;
     }
 
-    return {
-      ...article,
-      relevanceScore: Math.min(99, score),
-    };
-  });
+    const lexicalPct = Math.min(100, lexicalPoints);
+    const hybridScore = Math.min(
+      99,
+      Math.round(vectorScorePct * 0.6 + lexicalPct * 0.4)
+    );
+
+    const { embedding, ...cleanArticle } = article;
+    scored.push({
+      ...cleanArticle,
+      relevanceScore: hybridScore,
+      vectorScore: vectorScorePct,
+      embeddingProvider: article.embeddingProvider || embeddingProvider,
+    });
+  }
 
   return scored
-    .filter((a) => a.relevanceScore >= 18)
+    .filter((a) => a.relevanceScore >= 24 || a.vectorScore >= 32)
     .sort((a, b) => b.relevanceScore - a.relevanceScore)
     .slice(0, limit);
 };

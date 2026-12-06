@@ -9,6 +9,7 @@ router.use(protect);
 router.use(authorizeRoles('support_agent', 'manager'));
 
 router.post('/tickets/:id/triage', aiController.triageTicket);
+router.get('/tickets/:id/context', aiController.getContext);
 router.post('/messages/:messageId/approve', aiController.approveDraft);
 router.post('/messages/:messageId/reject', aiController.rejectDraft);
 router.post('/triage-queue', aiController.bulkTriageQueue);
