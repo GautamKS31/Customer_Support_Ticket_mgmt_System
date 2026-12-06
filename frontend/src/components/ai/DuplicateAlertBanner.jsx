@@ -27,10 +27,9 @@ const DuplicateAlertBanner = ({
         >
           <strong>
             {isAlreadyMerged
-              ? 'Merged & Closed as Duplicate (Jira Link)'
-              : `Possible Duplicate Ticket Detected${
-                  ticket.duplicateScore ? ` (${ticket.duplicateScore}% Match)` : ''
-                }`}
+              ? 'Merged & Closed as Duplicate'
+              : `Possible Duplicate Ticket Detected${ticket.duplicateScore ? ` (${ticket.duplicateScore}% Match)` : ''
+              }`}
           </strong>
           {ticket.duplicateOf && (
             <Link

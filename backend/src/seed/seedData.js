@@ -1,18 +1,25 @@
 /**
- * Seed Script: Inserts 10 duplicate spam tickets cloned from TKT-1011 ("Invoice is missing")
- * for the exact same customer (Gautam / gautam.k.s313@gmail.com) so you can test
- * the Support Staff 1-click "Merge Spam Duplicates" consolidation into ONE ticket!
+ * Seed Script: Inserts 10 duplicate spam tickets with a custom subject/description
+ * for the same customer (Gautam / gautam.k.s313@gmail.com):
+ *   - Ticket #1 is the earliest primary Open ticket (stays OPEN after merge)
+ *   - Tickets #2..#10 are duplicates of Ticket #1 (auto-merged & closed into #1!)
  *
- * Run from backend/:
+ * Usage (from backend/):
  *   node src/seed/seedData.js
+ *   node src/seed/seedData.js "Laptop problem" "My laptop is not starting and shows a black screen" 10
  */
 const mongoose = require('mongoose');
 const { connectDB } = require('../config/db');
 const { Ticket } = require('../models/Ticket.model');
 const { Message } = require('../models/Message.model');
 const { ActivityLog } = require('../models/ActivityLog.model');
+const { User } = require('../models/User.model');
 
-const DUPLICATE_COUNT = 10;
+const subject = process.argv[2] || 'Laptop problem';
+const description =
+  process.argv[3] ||
+  'Laptop problem: my laptop keeps freezing and shutting down unexpectedly during work.';
+const TOTAL_TICKETS = Math.max(2, parseInt(process.argv[4] || '10', 10));
 
 const runSeed = async () => {
   const ok = await connectDB();
@@ -22,24 +29,20 @@ const runSeed = async () => {
   }
 
   try {
-    // Use existing TKT-1011 as the base ticket, or fallback to the exact fields from Atlas
-    const baseTicket = await Ticket.findOne({ ticketNumber: 'TKT-1011' }).lean();
+    // Find existing customer Gautam in MongoDB
+    const customerUser = await User.findOne({
+      email: 'gautam.k.s313@gmail.com',
+    }).lean();
 
-    const customerId = baseTicket
-      ? baseTicket.customer
+    const customerId = customerUser
+      ? customerUser._id
       : new mongoose.Types.ObjectId('6b14eae629a09ae71edc3296');
-    const customerName = baseTicket?.customerName || 'Gautam';
-    const customerEmail = baseTicket?.customerEmail || 'gautam.k.s313@gmail.com';
-    const subject = baseTicket?.subject || 'Invoice is missing';
-    const description = baseTicket?.description || 'The billing invoice is missing..';
-    const category = baseTicket?.category || 'Missing category';
-    const channel = baseTicket?.channel || 'email';
-    const priority = baseTicket?.priority || 'medium';
-    const priorityLevel = baseTicket?.priorityLevel || 3;
+    const customerName = customerUser?.fullName || 'Gautam';
+    const customerEmail = customerUser?.email || 'gautam.k.s313@gmail.com';
 
-    // Find highest current ticketNumber so we never hit a unique key error
+    // Find highest current ticketNumber
     const allNumbers = await Ticket.find({}).select('ticketNumber').lean();
-    let maxNum = 1011;
+    let maxNum = 1000;
     for (const item of allNumbers) {
       const m = (item.ticketNumber || '').match(/TKT-(\d+)/);
       if (m) {
@@ -48,21 +51,25 @@ const runSeed = async () => {
       }
     }
 
+    let primaryTicket = null;
     const createdNumbers = [];
-    for (let i = 1; i <= DUPLICATE_COUNT; i += 1) {
-      const nextNum = maxNum + i;
-      const ticketNumber = `TKT-${nextNum}`;
-      const now = new Date();
-      const slaDueAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+    const baseTime = Date.now();
+
+    for (let i = 1; i <= TOTAL_TICKETS; i += 1) {
+      const ticketNumber = `TKT-${maxNum + i}`;
+      // Stagger createdAt by 1 second each so Ticket #1 is deterministically the earliest master
+      const createdAt = new Date(baseTime + i * 1000);
+      const slaDueAt = new Date(createdAt.getTime() + 24 * 60 * 60 * 1000);
+      const isDup = i > 1;
 
       const ticket = await Ticket.create({
         ticketNumber,
         subject,
         description,
-        category,
-        channel,
-        priority,
-        priorityLevel,
+        category: 'Hardware / Laptop',
+        channel: 'email',
+        priority: 'medium',
+        priorityLevel: 3,
         autoEscalated: false,
         escalationReason: '',
         status: 'open',
@@ -71,16 +78,20 @@ const runSeed = async () => {
         customerName,
         customerEmail,
         assignedTo: null,
-        isPossibleDuplicate: Boolean(baseTicket),
-        duplicateOf: baseTicket ? baseTicket._id : null,
-        duplicateScore: baseTicket ? 100 : 0,
-        duplicateReason: baseTicket
-          ? `100% spam duplicate of ${baseTicket.ticketNumber} ("${subject}") from ${customerName} (${customerEmail}).`
+        isPossibleDuplicate: isDup,
+        duplicateOf: isDup ? primaryTicket._id : null,
+        duplicateScore: isDup ? 100 : 0,
+        duplicateReason: isDup
+          ? `100% duplicate of ${primaryTicket.ticketNumber} ("${subject}") from ${customerName} (${customerEmail}).`
           : '',
         slaDueAt,
-        embedding: baseTicket?.embedding || [],
-        embeddingProvider: baseTicket?.embeddingProvider || '',
+        createdAt,
+        updatedAt: createdAt,
       });
+
+      if (i === 1) {
+        primaryTicket = ticket;
+      }
 
       await Message.create({
         ticket: ticket._id,
@@ -99,18 +110,17 @@ const runSeed = async () => {
         actorName: customerName,
         actorRole: 'customer',
         action: 'TICKET_CREATED',
-        details: `Seeded spam duplicate #${i} via Email ("${subject}").`,
+        details: isDup
+          ? `Duplicate #${i - 1} of ${primaryTicket.ticketNumber} ("${subject}") via Email.`
+          : `Primary ticket raised via Email ("${subject}").`,
       });
 
       createdNumbers.push(ticketNumber);
     }
 
-    console.log(
-      `Inserted ${createdNumbers.length} duplicate spam tickets for ${customerName} (${customerEmail}): ${createdNumbers.join(', ')}`
-    );
-    console.log(
-      'Now open Support Agent -> Ticket Inbox and click "Merge Spam Duplicates" to consolidate all of them into ONE ticket!'
-    );
+    console.log(`Seeded ${TOTAL_TICKETS} "${subject}" tickets for ${customerName} (${customerEmail}):`);
+    console.log(`  Primary (will stay OPEN):  ${createdNumbers[0]}`);
+    console.log(`  Duplicates (9 to merge):   ${createdNumbers.slice(1).join(', ')}`);
   } catch (err) {
     console.error('Seed error:', err.message);
     process.exitCode = 1;

@@ -6,7 +6,7 @@ let dbConnected = false;
 const connectDB = async () => {
   try {
     const conn = await mongoose.connect(env.mongoUri, {
-      serverSelectionTimeoutMS: 5000,
+      serverSelectionTimeoutMS: 10000,
     });
     dbConnected = true;
     console.log(`MongoDB connected: ${conn.connection.host}/${conn.connection.name}`);
